@@ -12075,11 +12075,11 @@ function waClientAutofillInit() {
 }
 
 // Shared thread-color options — dipakai di Kasir single/bulk/custom + add-bordir.
-// 15 warna standar user request (Gold ditambah 24 Agu 2026, Cream 9 Nov 2026);
+// 16 warna standar user request (Gold 24 Agu 2026, Cream 9 Nov 2026, Orange 12 Nov 2026);
 // 1 opsi ekstra (Multi warna) khusus logo.
 // Backward compat: warna existing di DB (freeform text spt "kuning tua") tetap
 // render via colorMap di renderer — dropdown ini hanya utk order BARU.
-const THREAD_COLOR_LIST = ['Putih','Hitam','Kuning','Pink','Navy','Terracotta','Biru','Abu-abu','Silver','Hijau','Toska','Merah','Ungu','Gold','Cream'];
+const THREAD_COLOR_LIST = ['Putih','Hitam','Kuning','Pink','Navy','Terracotta','Biru','Abu-abu','Silver','Hijau','Toska','Merah','Ungu','Gold','Cream','Orange'];
 const THREAD_COLOR_OPTS_HTML = '<option value="">Pilih warna...</option>' +
     THREAD_COLOR_LIST.map(c => `<option value="${c}">${c}</option>`).join('');
 const LOGO_COLOR_OPTS_HTML = THREAD_COLOR_OPTS_HTML +
@@ -13779,7 +13779,7 @@ function generateInvoiceHTML(order, extraPhotos = [], bordirRefPhoto = null) {
         // ThreadColor + garment palette — Bahasa Indonesia (input user) → hex.
         // Fallback: raw value (kalau user isi hex/nama CSS valid); default #1a1a1a.
         const THREAD_HEX = {
-            // 15 opsi dropdown (warna benang standar; 'cream' sudah ada di blok legacy bawah)
+            // 16 opsi dropdown (warna benang standar; 'cream' + 'orange' sudah ada di blok legacy bawah)
             'putih': '#ffffff', 'hitam': '#111111', 'kuning': '#eab308',
             'pink': '#ec4899', 'navy': '#1e3a8a', 'terracotta': '#b45309',
             'biru': '#2563eb', 'abu-abu': '#6b7280', 'abu abu': '#6b7280', 'abu': '#6b7280',
