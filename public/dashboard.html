@@ -785,6 +785,7 @@
                     <button id="inv-view-card" onclick="setInvView('card')" class="active"><i class="fa-solid fa-list mr-1"></i> Card</button>
                     <button id="inv-view-grid" onclick="setInvView('grid')"><i class="fa-solid fa-table-cells mr-1"></i> Grid</button>
                     <button id="inv-view-riwayat" class="viewonly-hide" onclick="setInvView('riwayat')" title="Riwayat pergerakan stok"><i class="fa-solid fa-clock-rotate-left mr-1"></i> Riwayat</button>
+                    <button id="inv-view-label" onclick="setInvView('label')" title="Kode barcode tiap varian dan cetak label hangtag"><i class="fa-solid fa-barcode mr-1"></i> Barcode</button>
                 </div>
                 <button id="inv-bulk-btn" onclick="toggleBulkMode()"
                     class="edit-action hidden items-center gap-2 text-xs font-bold px-4 py-2 rounded-xl bg-indigo-500/10 border border-indigo-400/20 text-indigo-300 hover:bg-indigo-500/20 transition">
@@ -866,6 +867,46 @@
                 </div>
             </div>
             <div id="inv-riw-body"></div>
+        </div>
+
+        <!-- BARCODE & LABEL (sistem scan, Tahap 1) -->
+        <!-- Halaman ini hanya MEMBACA: tidak ada stok yang berubah di sini.
+             Kode tiap varian dibuat otomatis oleh server dan tidak pernah
+             berganti, jadi stiker yang sudah tertempel tetap berlaku. -->
+        <div id="inv-label" class="hidden space-y-3">
+            <div class="bg-darkcard border border-darkborder rounded-2xl p-4">
+                <div class="flex items-center gap-2 flex-wrap mb-2.5">
+                    <span class="text-sm font-bold"><i class="fa-solid fa-barcode mr-1.5 text-white/50"></i>Cek kode</span>
+                    <span class="text-[11px] text-white/35">Scanner USB / Bluetooth langsung bisa dipakai di kolom ini, tanpa aplikasi tambahan.</span>
+                </div>
+                <div class="flex gap-2">
+                    <input id="inv-lbl-scan" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+                        placeholder="Scan / ketik kode, lalu Enter"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); invLblCek(); }"
+                        class="flex-1 min-w-0 !py-2.5 font-mono tracking-wider">
+                    <button onclick="invLblCek()" class="shrink-0 text-xs font-bold px-4 rounded-xl bg-white/10 border border-white/15 hover:bg-white/15 transition">Cek</button>
+                </div>
+                <div id="inv-lbl-hasil" class="hidden mt-3"></div>
+            </div>
+
+            <div class="sticky top-0 z-10 -mx-1 px-1 py-2 bg-darkbg/95 backdrop-blur flex flex-wrap items-center gap-2">
+                <label class="flex items-center gap-2 text-xs text-white/50">
+                    Ukuran label
+                    <select id="inv-lbl-size" onchange="invLblSimpanUkuran()" class="!py-1.5 !px-2.5 !text-xs !w-auto">
+                        <option value="40x30">40 × 30 mm (printer label)</option>
+                        <option value="50x25">50 × 25 mm (printer label)</option>
+                        <option value="33x15">33 × 15 mm (printer label, kecil)</option>
+                        <option value="a4">Kertas A4 (uji coba di printer biasa)</option>
+                    </select>
+                </label>
+                <button onclick="invLblIsiStok()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-white/70 hover:bg-white/10 transition"
+                    title="Jumlah label tiap varian = stoknya sekarang. Hanya untuk produk yang sedang tampil (ikut pencarian & kategori)."><i class="fa-solid fa-wand-magic-sparkles mr-1"></i> Isi sesuai stok</button>
+                <button onclick="invLblKosongkan()" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-white/50 hover:bg-white/10 transition">Kosongkan</button>
+                <span id="inv-lbl-total" class="ml-auto text-xs text-white/50">Belum ada label dipilih</span>
+                <button id="inv-lbl-print" onclick="invLblCetak()" disabled
+                    class="text-xs font-bold px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white transition disabled:opacity-40 disabled:cursor-not-allowed"><i class="fa-solid fa-print mr-1.5"></i> Cetak label</button>
+            </div>
+            <div id="inv-lbl-body"></div>
         </div>
     </div>
 
@@ -5796,6 +5837,7 @@ function setInvView(mode) {
     document.getElementById('inv-view-card').classList.toggle('active', mode === 'card');
     document.getElementById('inv-view-grid').classList.toggle('active', mode === 'grid');
     document.getElementById('inv-view-riwayat')?.classList.toggle('active', mode === 'riwayat');
+    document.getElementById('inv-view-label')?.classList.toggle('active', mode === 'label');
     // Bulk button only meaningful in Grid view
     const bulkBtn = document.getElementById('inv-bulk-btn');
     if (bulkBtn) {
@@ -5808,14 +5850,321 @@ function setInvView(mode) {
     // Riwayat punya saringannya sendiri (jenis + rentang tanggal). Pencarian
     // produk, stok kritis, dan opname tidak berlaku di sana — disembunyikan
     // daripada dibiarkan terpasang tapi tidak berpengaruh apa-apa.
+    // Barcode memakai pencarian & kategori (untuk memilih produk yang dicetak),
+    // tapi stok kritis dan opname tidak berarti apa-apa di sana.
     const riwayat = mode === 'riwayat';
+    const label = mode === 'label';
     document.getElementById('inv-riwayat')?.classList.toggle('hidden', !riwayat);
-    document.getElementById('inventory-cards')?.classList.toggle('hidden', riwayat);
+    document.getElementById('inv-label')?.classList.toggle('hidden', !label);
+    document.getElementById('inventory-cards')?.classList.toggle('hidden', riwayat || label);
     document.getElementById('inv-filter-row')?.classList.toggle('hidden', riwayat);
     ['inv-critical-btn', 'inv-opname-btn'].forEach(id =>
-        document.getElementById(id)?.classList.toggle('hidden', riwayat));
+        document.getElementById(id)?.classList.toggle('hidden', riwayat || label));
     if (riwayat) { invRiwLoad(); return; }
+    if (label) { invLblLoad(); return; }
     renderInventory();
+}
+
+// ─── BARCODE & LABEL (sistem scan, Tahap 1) ─────────────────────────────────
+// Tiap varian (produk + warna + lengan + ukuran) punya satu kode 8 angka yang
+// dibuat server dan tidak pernah berganti. Layar ini: (1) cek hasil scan,
+// (2) pilih berapa label per varian, (3) cetak ke printer label. Tidak ada
+// stok yang berubah di sini. Harga sengaja TIDAK dicetak di label: harga dan
+// diskon bisa berubah, stiker di hangtag tidak.
+let invLblRows = [];
+const invLblQty = new Map();   // kode → jumlah label yang akan dicetak
+const INV_LBL_UKURAN = {
+    // modul = lebar garis tertipis (mm), lihat invLblSvg. 8 angka = 99 modul
+    // termasuk ruang kosong → 37,1 mm (40 & 50 mm) dan 24,8 mm (33 mm).
+    '40x30': { w: 40, h: 30, nama: 8,   sub: 6.5, size: 13, bar: 11,  angka: 7,   modul: 0.375 },
+    '50x25': { w: 50, h: 25, nama: 8,   sub: 6.5, size: 13, bar: 9,   angka: 7,   modul: 0.375 },
+    '33x15': { w: 33, h: 15, nama: 5.5, sub: 0,   size: 0,  bar: 6.5, angka: 5.5, modul: 0.25 },
+};
+
+function invLblUkuran() {
+    let v = 'a4';
+    try { v = localStorage.getItem('ws_lbl_size') || '40x30'; } catch (e) {}
+    return v === 'a4' || INV_LBL_UKURAN[v] ? v : '40x30';
+}
+function invLblSimpanUkuran() {
+    try { localStorage.setItem('ws_lbl_size', document.getElementById('inv-lbl-size').value); } catch (e) {}
+}
+
+async function invLblLoad() {
+    const sel = document.getElementById('inv-lbl-size');
+    if (sel) sel.value = invLblUkuran();
+    const body = document.getElementById('inv-lbl-body');
+    body.innerHTML = '<p class="text-sm text-white/40 py-10 text-center"><i class="fa-solid fa-spinner spin"></i> Menyiapkan kode barcode...</p>';
+    try {
+        invLblRows = await apiFetch('/api/inventory/barcodes') || [];
+        renderInventory();   // isi angka ringkasan di atas, lalu diteruskan ke invLblRender
+    } catch (e) {
+        body.innerHTML = `<p class="text-sm text-red-400/80 py-10 text-center">Gagal memuat: ${esc(e.message)}</p>`;
+    }
+}
+
+// Pencarian di sini juga menerima kode barcode, bukan cuma nama produk.
+function invLblTerfilter() {
+    const search = (document.getElementById('inv-search')?.value || '').toLowerCase().trim();
+    const cat = document.getElementById('inv-cat-filter')?.value || '';
+    return invLblRows.filter(r =>
+        (!cat || r.category === cat) &&
+        (!search || r.product_name.toLowerCase().includes(search)
+                 || (r.sku || '').toLowerCase().includes(search)
+                 || (r.barcode || '').includes(search)));
+}
+
+function invLblRender() {
+    const body = document.getElementById('inv-lbl-body');
+    if (!body) return;
+    const rows = invLblTerfilter();
+    if (!rows.length) {
+        body.innerHTML = `<div class="text-center py-12 text-white/20 text-sm"><i class="fa-solid fa-barcode text-3xl mb-3 block"></i>Tidak ada varian yang sesuai filter.</div>`;
+        invLblHitung();
+        return;
+    }
+    // Kelompokkan: produk → warna + lengan → ukuran (urutan ukuran baku).
+    const produk = new Map();
+    for (const r of rows) {
+        if (!produk.has(r.product_id)) produk.set(r.product_id, { name: r.product_name, category: r.category, grup: new Map() });
+        const p = produk.get(r.product_id);
+        const gk = r.color + '|' + (r.variant_type || 'null');
+        if (!p.grup.has(gk)) p.grup.set(gk, { color: r.color, vt: r.variant_type, rows: [] });
+        p.grup.get(gk).rows.push(r);
+    }
+    let html = '';
+    for (const [pid, p] of produk) {
+        html += `<div class="bg-darkcard border border-darkborder rounded-2xl p-4 mb-3">
+            <div class="flex items-center justify-between gap-3 mb-3">
+                <div class="font-bold">${esc(p.name)}</div>
+                <button onclick="invLblIsiStok(${pid})" class="text-[11px] px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-white/50 hover:bg-white/10">Isi sesuai stok</button>
+            </div>
+            <div class="space-y-3">`;
+        for (const g of p.grup.values()) {
+            const c = resolveColor(g.color);
+            const vt = invVtypeLabel(g.vt);
+            const urut = sortSizes(g.rows.map(r => r.size));
+            g.rows.sort((a, b) => urut.indexOf(a.size) - urut.indexOf(b.size));
+            html += `<div>
+                <div class="flex items-center gap-2 text-xs text-white/60 mb-1.5">
+                    <span class="w-3 h-3 rounded-full border border-white/20 shrink-0" style="background:${esc(c.hex || '#888')}"></span>
+                    ${esc(c.label)}${vt ? ` <span class="text-white/30">·</span> ${esc(vt)}` : ''}
+                </div>
+                <div class="flex flex-wrap gap-2">${g.rows.map(invLblSel).join('')}</div>
+            </div>`;
+        }
+        html += `</div></div>`;
+    }
+    body.innerHTML = html;
+    invLblHitung();
+}
+
+function invLblSel(r) {
+    if (!r.barcode) {
+        return `<div class="w-[132px] rounded-xl border border-red-400/30 bg-red-500/5 p-2 text-[11px] text-red-300">${esc(r.size)}: kode belum ada, muat ulang halaman</div>`;
+    }
+    const q = invLblQty.get(r.barcode) || 0;
+    const stok = parseInt(r.stock) || 0;
+    return `<label class="w-[132px] rounded-xl border ${q > 0 ? 'border-indigo-400/50 bg-indigo-500/10' : 'border-white/10 bg-white/[0.03]'} p-2 cursor-text" data-lbl-sel="${esc(r.barcode)}">
+        <div class="flex items-baseline justify-between">
+            <span class="font-bold text-sm">${esc(r.size)}</span>
+            <span class="text-[10px] ${stok > 0 ? 'text-white/40' : 'text-red-300/70'}">stok ${stok}</span>
+        </div>
+        <div class="font-mono text-[11px] text-white/45 tracking-wider mt-0.5">${esc(r.barcode)}</div>
+        <div class="flex items-center gap-1.5 mt-1.5">
+            <input type="number" min="0" max="999" step="1" value="${q || ''}" placeholder="0"
+                oninput="invLblSetQty('${esc(r.barcode)}', this.value)" aria-label="Jumlah label ${esc(r.size)}"
+                class="!py-1 !px-2 !text-sm !w-full text-center">
+            <span class="text-[10px] text-white/35 shrink-0">label</span>
+        </div>
+    </label>`;
+}
+
+function invLblSetQty(code, val) {
+    const n = Math.max(0, Math.min(999, parseInt(val, 10) || 0));
+    if (n) invLblQty.set(code, n); else invLblQty.delete(code);
+    const box = document.querySelector(`[data-lbl-sel="${code}"]`);
+    if (box) {
+        box.classList.toggle('border-indigo-400/50', n > 0); box.classList.toggle('bg-indigo-500/10', n > 0);
+        box.classList.toggle('border-white/10', !n);         box.classList.toggle('bg-white/[0.03]', !n);
+    }
+    invLblHitung();
+}
+
+// Hanya varian yang sedang tampil, atau satu produk kalau pid diberikan.
+// Varian stok 0 dilewati (tidak ada baju untuk ditempeli).
+function invLblIsiStok(pid) {
+    const rows = invLblTerfilter().filter(r => r.barcode && (pid == null || r.product_id === pid));
+    for (const r of rows) {
+        const s = Math.max(0, Math.min(999, parseInt(r.stock) || 0));
+        if (s) invLblQty.set(r.barcode, s); else invLblQty.delete(r.barcode);
+    }
+    invLblRender();
+}
+function invLblKosongkan() { invLblQty.clear(); invLblRender(); }
+
+// Pilihan label TETAP tersimpan saat pencarian/kategori diganti (seperti
+// keranjang), jadi bisa memilih dari beberapa produk lalu cetak sekali.
+// Supaya tidak kaget, penghitung menyebut berapa yang sedang tidak tampil.
+function invLblHitung() {
+    let total = 0, varian = 0;
+    for (const q of invLblQty.values()) { total += q; varian++; }
+    const tampil = new Set(invLblTerfilter().map(r => r.barcode));
+    let tersembunyi = 0;
+    for (const [k, q] of invLblQty) if (!tampil.has(k)) tersembunyi += q;
+    const el = document.getElementById('inv-lbl-total');
+    if (el) el.textContent = !total ? 'Belum ada label dipilih'
+        : `${fmt(total)} label dari ${varian} varian` + (tersembunyi ? ` (${fmt(tersembunyi)} dari produk yang sedang tidak tampil)` : '');
+    const btn = document.getElementById('inv-lbl-print');
+    if (btn) btn.disabled = !total;
+}
+
+// ── Cek kode: dipakai untuk mencoba scanner & membaca stiker ──────────────
+async function invLblCek() {
+    const inp = document.getElementById('inv-lbl-scan');
+    const out = document.getElementById('inv-lbl-hasil');
+    const code = (inp.value || '').trim();
+    if (!code) return;
+    out.classList.remove('hidden');
+    out.innerHTML = '<p class="text-xs text-white/40"><i class="fa-solid fa-spinner spin"></i> Membaca...</p>';
+    try {
+        const r = await apiFetch('/api/inventory/barcode/' + encodeURIComponent(code));
+        const c = resolveColor(r.color);
+        const vt = invVtypeLabel(r.variant_type);
+        const stok = parseInt(r.stock) || 0;
+        out.innerHTML = `<div class="flex items-center gap-3 rounded-xl border border-emerald-400/25 bg-emerald-500/8 px-4 py-3">
+            <i class="fa-solid fa-circle-check text-emerald-400 text-lg shrink-0"></i>
+            <div class="min-w-0 flex-1">
+                <div class="font-bold">${esc(r.product_name)} <span class="text-white/40 font-normal">ukuran</span> ${esc(r.size)}</div>
+                <div class="text-xs text-white/60 flex items-center gap-1.5 mt-0.5">
+                    <span class="w-2.5 h-2.5 rounded-full border border-white/20" style="background:${esc(c.hex || '#888')}"></span>
+                    ${esc(c.label)}${vt ? ` · ${esc(vt)}` : ''} <span class="text-white/25">|</span> <span class="font-mono">${esc(r.code)}</span>
+                </div>
+            </div>
+            <div class="text-right shrink-0">
+                <div class="text-xl font-bold ${stok > 0 ? 'text-white' : 'text-red-400'}">${stok}</div>
+                <div class="text-[10px] text-white/35">stok di rak</div>
+            </div>
+        </div>`;
+    } catch (e) {
+        out.innerHTML = `<div class="flex items-center gap-3 rounded-xl border border-red-400/25 bg-red-500/8 px-4 py-3 text-sm text-red-200">
+            <i class="fa-solid fa-circle-xmark text-red-400 text-lg shrink-0"></i>
+            <div><span class="font-mono">${esc(code)}</span>: ${esc(e.message)}</div>
+        </div>`;
+    }
+    // Siap untuk scan berikutnya: teks terpilih, jadi scan baru menimpanya.
+    inp.select();
+}
+
+// ── Cetak ──────────────────────────────────────────────────────────────────
+// Pembuat barcode (JsBarcode) baru dimuat saat pertama kali mencetak, supaya
+// dashboard tidak bertambah berat untuk yang tidak memakainya.
+function invLblMuatLib() {
+    if (window.JsBarcode) return Promise.resolve();
+    return new Promise((ok, gagal) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js';
+        s.onload = () => ok();
+        s.onerror = () => gagal(new Error('Gagal memuat pembuat barcode. Cek koneksi internet lalu coba lagi.'));
+        document.head.appendChild(s);
+    });
+}
+
+// SVG barcode dengan lebar garis tertipis (modul) yang PAS di titik printer
+// thermal 203 dpi (8 titik/mm): 3 titik = 0,375 mm, 2 titik = 0,25 mm. Kalau
+// barcode ditarik selebar label, lebar garis jadi pecahan titik dan printer
+// membulatkannya tidak rata, garis bisa jadi terlalu tebal untuk dibaca. Ruang kosong
+// 10 modul di kiri-kanan (quiet zone) wajib ada supaya scanner tahu di mana
+// barcode mulai dan berakhir.
+function invLblSvg(code, modulMm, tinggiMm) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    JsBarcode(svg, code, { format: 'CODE128C', displayValue: false, margin: 10, height: 60, width: 1, background: '#ffffff' });
+    const w = parseFloat(svg.getAttribute('width')), h = parseFloat(svg.getAttribute('height'));
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.removeAttribute('style');
+    svg.setAttribute('width', (w * modulMm).toFixed(3) + 'mm');
+    svg.setAttribute('height', tinggiMm + 'mm');
+    return svg.outerHTML;
+}
+
+async function invLblCetak() {
+    const daftar = invLblRows.filter(r => invLblQty.get(r.barcode));
+    const total = daftar.reduce((s, r) => s + invLblQty.get(r.barcode), 0);
+    if (!total) return;
+    if (total > 1500 && !confirm(`Akan mencetak ${fmt(total)} label sekaligus. Lanjutkan?`)) return;
+
+    const btn = document.getElementById('inv-lbl-print');
+    btn.disabled = true;
+    try {
+        await invLblMuatLib();
+        const ukuran = document.getElementById('inv-lbl-size').value;
+        const a4 = ukuran === 'a4';
+        const u = INV_LBL_UKURAN[a4 ? '40x30' : ukuran];
+
+        // Urutan cetak = urutan di layar (produk, warna, lengan, ukuran), jadi
+        // gulungan label keluar berkelompok dan gampang dibagikan ke rak.
+        const urutan = [];
+        for (const r of invLblTerfilterUrut(daftar)) {
+            const svg = invLblSvg(r.barcode, u.modul, u.bar);
+            const c = resolveColor(r.color).label;
+            const vt = ({ pendek: 'Pendek', panjang: 'Panjang' })[r.variant_type] || invVtypeLabel(r.variant_type);
+            const sub = [c, vt].filter(Boolean).join(' · ');
+            const satu = u.size
+                ? `<div class="lbl"><div class="atas"><div class="teks"><div class="nama">${esc(r.product_name)}</div><div class="sub">${esc(sub)}</div></div><div class="uk">${esc(r.size)}</div></div><div class="bar">${svg}</div><div class="angka">${esc(r.barcode)}</div></div>`
+                : `<div class="lbl"><div class="nama">${esc(r.product_name)} ${esc(sub)} ${esc(r.size)}</div><div class="bar">${svg}</div><div class="angka">${esc(r.barcode)}</div></div>`;
+            for (let i = 0; i < invLblQty.get(r.barcode); i++) urutan.push(satu);
+        }
+
+        const css = `
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            body { font-family: Arial, Helvetica, sans-serif; color: #000; }
+            .lbl { width: ${u.w}mm; height: ${u.h}mm; padding: 1.2mm 1.4mm; display: flex; flex-direction: column; overflow: hidden; font-family: Arial, Helvetica, sans-serif; }
+            .atas { display: flex; align-items: flex-start; justify-content: space-between; gap: 1mm; }
+            .teks { min-width: 0; }
+            .nama { font-size: ${u.nama}pt; font-weight: 700; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .sub { font-size: ${u.sub}pt; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .uk { font-size: ${u.size}pt; font-weight: 700; line-height: 1; }
+            .bar { flex: 1; min-height: 0; margin-top: 0.8mm; display: flex; align-items: center; justify-content: center; }
+            .bar svg { display: block; flex: none; }
+            .angka { font-size: ${u.angka}pt; text-align: center; letter-spacing: 0.08em; line-height: 1.1; }
+            ${a4 ? `
+            @page { size: A4; margin: 8mm; }
+            .lembar { display: flex; flex-wrap: wrap; gap: 2mm; }
+            .lbl { border: 0.2mm dashed #999; break-inside: avoid; }`
+            : `
+            @page { size: ${u.w}mm ${u.h}mm; margin: 0; }
+            .lbl { page-break-after: always; break-after: page; }
+            .lbl:last-child { page-break-after: auto; break-after: auto; }`}
+        `;
+        const html = `<!doctype html><html><head><meta charset="utf-8"><title>Label barcode</title><style>${css}</style></head>
+            <body>${a4 ? `<div class="lembar">${urutan.join('')}</div>` : urutan.join('')}</body></html>`;
+
+        // Dicetak dari iframe tersembunyi: halaman dashboard tetap di tempat.
+        const fr = document.createElement('iframe');
+        fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+        document.body.appendChild(fr);
+        const d = fr.contentDocument;
+        d.open(); d.write(html); d.close();
+        const hapus = () => setTimeout(() => fr.remove(), 1000);
+        fr.contentWindow.addEventListener('afterprint', hapus);
+        setTimeout(hapus, 120000);   // cadangan kalau afterprint tidak terpanggil
+        setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); }, 250);
+    } catch (e) {
+        toast(e.message, true);
+    } finally {
+        invLblHitung();
+    }
+}
+
+// Urutkan sama seperti tampilan: produk, warna, lengan, lalu ukuran baku.
+function invLblTerfilterUrut(rows) {
+    const urut = sortSizes([...new Set(rows.map(r => r.size))]);
+    return [...rows].sort((a, b) =>
+        a.product_name.localeCompare(b.product_name) ||
+        a.color.localeCompare(b.color) ||
+        String(a.variant_type).localeCompare(String(b.variant_type)) ||
+        urut.indexOf(a.size) - urut.indexOf(b.size));
 }
 
 // ─── RIWAYAT PERGERAKAN STOK ─────────────────────────────────────────────────
@@ -6286,6 +6635,9 @@ function renderInventory() {
     document.getElementById('inv-stat-low').textContent   = lowCount;
     document.getElementById('inv-critical-label').textContent =
         invShowCriticalOnly ? 'Tampil Semua' : `Stok Kritis (${emptyCount + lowCount})`;
+
+    // Pencarian & kategori dipakai bersama layar Barcode.
+    if (invViewMode === 'label') { invLblRender(); return; }
 
     // apply filters
     if (invShowCriticalOnly) rows = rows.filter(r => parseInt(r.stock) < 5);

@@ -1124,6 +1124,25 @@ async function initDB() {
     await createIdx(`CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_order_per_invoice
         ON partner_invoice_orders(order_id) WHERE is_active`);
 
+    // ── Barcode per varian (sistem scan, Tahap 1) ─────────────────────────────
+    // Satu kode untuk tiap produk+ukuran+warna+lengan — semua potong yang sama
+    // persis berbagi stiker yang sama. Sengaja TABEL SENDIRI, bukan kolom di
+    // `inventory`: baris inventory berstok 0 bisa terhapus saat detail produk
+    // diedit lalu dibuat ulang dengan id baru. Stiker yang sudah tertempel di
+    // hangtag harus tetap terbaca, jadi kodenya dipasangkan ke kunci alaminya
+    // dan tidak pernah dihapus (kecuali produknya sendiri dihapus).
+    // Kode diisi di JS (lihat pastikanBarcodeVarian), bukan di SQL.
+    await dbRun(`CREATE TABLE IF NOT EXISTS variant_barcodes (
+        id SERIAL PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        size TEXT NOT NULL,
+        color TEXT NOT NULL,
+        variant_type TEXT NOT NULL DEFAULT 'null',
+        created_at TIMESTAMP DEFAULT NOW(),
+        CONSTRAINT uq_variant_barcode UNIQUE (product_id, size, color, variant_type)
+    )`);
+
     // ── RLS untuk tabel partner ───────────────────────────────────────────────
     // Pola yang sama dengan 14 tabel lain: RLS ON TANPA policy. Backend memakai
     // role `postgres` (BYPASSRLS) jadi tidak terpengaruh sama sekali; yang
@@ -3968,6 +3987,103 @@ app.get('/api/inventory/all', requireAuth(), async (req, res) => {
         const ditahan = await tahananVarian(rows);
         for (const r of rows) r.held = ditahan.get(holdKey(r)) || 0;
         res.json(rows);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ── BARCODE PER VARIAN (sistem scan, Tahap 1) ────────────────────────────────
+// Kode = 8 angka berawalan "2" (awalan yang lazim untuk kode internal toko,
+// tidak bentrok dengan barcode pabrik). Semua angka + jumlah genap membuat
+// Code 128 memakai mode padat, jadi garisnya tetap lebar di stiker kecil.
+// Rute di sini WAJIB terdaftar sebelum `/api/inventory/:product_id`.
+const BARCODE_RE = /^2\d{7}$/;
+const barcodeVt = (vt) => (vt == null ? 'null' : String(vt));
+const barcodeKey = (r) => `${r.product_id}|${r.size}|${r.color}|${barcodeVt(r.variant_type)}`;
+
+// Buat kode untuk setiap baris inventory yang belum punya. Idempotent: aman
+// dipanggil berkali-kali. Nomornya dihitung di JS (bukan fungsi SQL) supaya
+// teruji di pg-mem. Kalau dua admin memanggil bersamaan dan nomornya bentrok,
+// UNIQUE(code) menolak salah satunya → dicoba lagi dengan nomor baru.
+async function pastikanBarcodeVarian() {
+    for (let percobaan = 0; percobaan < 3; percobaan++) {
+        const [inv, ada] = await Promise.all([
+            dbAll(`SELECT product_id, size, color, variant_type FROM inventory`),
+            dbAll(`SELECT code, product_id, size, color, variant_type FROM variant_barcodes`),
+        ]);
+        const sudah = new Set(ada.map(barcodeKey));
+        const baru = [];
+        for (const r of inv) {
+            const k = barcodeKey(r);
+            if (sudah.has(k)) continue;
+            sudah.add(k);
+            baru.push(r);
+        }
+        if (!baru.length) return 0;
+
+        let nomor = ada.reduce((m, b) => Math.max(m, BARCODE_RE.test(b.code) ? Number(b.code.slice(1)) : 0), 0);
+        try {
+            await withTransaction(async (client) => {
+                for (let i = 0; i < baru.length; i += 200) {
+                    const potong = baru.slice(i, i + 200);
+                    const params = [];
+                    const values = potong.map((r) => {
+                        nomor += 1;
+                        params.push('2' + String(nomor).padStart(7, '0'), r.product_id, r.size, r.color, barcodeVt(r.variant_type));
+                        const n = params.length;
+                        return `($${n - 4},$${n - 3},$${n - 2},$${n - 1},$${n})`;
+                    });
+                    await client.query(
+                        `INSERT INTO variant_barcodes (code, product_id, size, color, variant_type)
+                         VALUES ${values.join(',')}
+                         ON CONFLICT (product_id, size, color, variant_type) DO NOTHING`, params);
+                }
+            });
+            return baru.length;
+        } catch (err) {
+            if (err.code !== '23505' || percobaan === 2) throw err;   // 23505 = nomor bentrok, ulangi
+        }
+    }
+    return 0;
+}
+
+// GET /api/inventory/barcodes — semua varian aktif + kodenya, untuk layar
+// cetak label di menu Inventory. Kode yang belum ada dibuat saat itu juga.
+app.get('/api/inventory/barcodes', requireMenu('inventory'), async (req, res) => {
+    try {
+        await pastikanBarcodeVarian();
+        const [rows, kode] = await Promise.all([
+            dbAll(`SELECT i.product_id, i.size, i.color, i.variant_type, i.stock,
+                          p.name AS product_name, p.sku, p.category
+                     FROM inventory i JOIN products p ON p.id = i.product_id
+                    WHERE p.is_active = TRUE
+                    ORDER BY p.name, i.color, i.variant_type`),
+            dbAll(`SELECT code, product_id, size, color, variant_type FROM variant_barcodes`),
+        ]);
+        const peta = new Map(kode.map((b) => [barcodeKey(b), b.code]));
+        for (const r of rows) r.barcode = peta.get(barcodeKey(r)) || null;
+        res.json(rows);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/inventory/barcode/:code — baca satu hasil scan. Dipakai layar "Cek
+// kode" sekarang, dan nanti oleh Kasir / barang masuk / opname. Hanya MEMBACA;
+// tidak ada stok yang berubah di sini.
+app.get('/api/inventory/barcode/:code', requireAuth(), async (req, res) => {
+    try {
+        const code = String(req.params.code || '').trim();
+        if (!BARCODE_RE.test(code)) {
+            return res.status(400).json({ error: 'Ini bukan barcode Wearscrubs (harus 8 angka berawalan 2).' });
+        }
+        const b = await dbGet(`SELECT code, product_id, size, color, variant_type FROM variant_barcodes WHERE code = $1`, [code]);
+        if (!b) return res.status(404).json({ error: 'Kode ini belum terdaftar.' });
+        const inv = await dbGet(
+            `SELECT i.stock, p.name AS product_name, p.category, p.is_active
+               FROM inventory i JOIN products p ON p.id = i.product_id
+              WHERE i.product_id = $1 AND i.size = $2 AND i.color = $3
+                AND COALESCE(i.variant_type, 'null') = $4`,
+            [b.product_id, b.size, b.color, b.variant_type]);
+        if (!inv) return res.status(410).json({ error: 'Varian ini sudah tidak ada di inventori (warna/ukurannya dicabut dari produk).' });
+        if (!inv.is_active) return res.status(410).json({ error: `Produk ${inv.product_name} sedang nonaktif.` });
+        res.json({ ...b, product_name: inv.product_name, category: inv.category, stock: inv.stock });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
