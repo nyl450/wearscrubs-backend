@@ -2548,15 +2548,15 @@
   <div class="bg-darkcard border border-darkborder rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto">
     <div class="px-5 py-4 border-b border-darkborder flex justify-between items-center sticky top-0 bg-darkcard z-10">
       <div>
-        <h3 class="font-bold text-base">Tambah Bordir Setelah Bayar</h3>
-        <p class="text-[11px] text-white/40 mt-0.5">Customer berubah pikiran setelah order paid. Sistem hitung selisih → generate WA → admin konfirmasi setelah customer bayar.</p>
+        <h3 id="add-bordir-title" class="font-bold text-base">Tambah Bordir Setelah Bayar</h3>
+        <p id="add-bordir-sub" class="text-[11px] text-white/40 mt-0.5">Customer berubah pikiran setelah order paid. Sistem hitung selisih → generate WA → admin konfirmasi setelah customer bayar.</p>
       </div>
       <button onclick="closeAddBordirModal()" class="w-9 h-9 rounded-lg text-white/40 hover:text-white hover:bg-white/5 transition flex items-center justify-center shrink-0"><i class="fa-solid fa-times text-xl"></i></button>
     </div>
     <div class="p-5 space-y-4">
       <p id="add-bordir-order-code" class="text-xs font-mono text-white/40"></p>
       <div class="bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2.5 text-[11px] text-amber-200">
-        <i class="fa-solid fa-info-circle"></i> Hanya item yang <strong>belum punya bordir</strong> bisa ditambah (aturan: 1 nama + 1 logo per baju). Setelah simpan, status bordir di-reset ke "pending review" — istri review lagi setelah customer bayar selisih.
+        <i class="fa-solid fa-info-circle"></i> Hanya item yang <strong>belum punya bordir</strong> bisa ditambah (aturan: 1 nama + 1 logo per baju). <span id="add-bordir-note">Setelah simpan, status bordir di-reset ke "pending review" — istri review lagi setelah customer bayar selisih.</span>
       </div>
 
       <div>
@@ -2566,7 +2566,7 @@
 
       <!-- Preview total selisih -->
       <div id="add-bordir-preview" class="hidden bg-teal-500/10 border border-teal-400/25 rounded-xl px-3 py-3 text-[12px]">
-        <p class="font-bold text-teal-300 mb-1"><i class="fa-solid fa-calculator"></i> Selisih yang Harus Dibayar</p>
+        <p class="font-bold text-teal-300 mb-1"><i class="fa-solid fa-calculator"></i> <span id="add-bordir-preview-label">Selisih yang Harus Dibayar</span></p>
         <p class="text-teal-100 text-base font-bold"><span id="add-bordir-total">Rp 0</span></p>
         <p class="text-teal-200/70 text-[10px] mt-1">Total order naik dari Rp <span id="add-bordir-old-total">0</span> jadi Rp <span id="add-bordir-new-total">0</span>.</p>
       </div>
@@ -9087,7 +9087,7 @@ async function viewOrder(id) {
             ${o.order_status==='shipped' ? `<button onclick="confirmMarkDone(${o.id})" class="text-xs px-4 py-2 rounded-xl bg-gray-600 hover:bg-gray-500 text-white font-bold flex items-center gap-1.5"><i class="fa-solid fa-check-double"></i> Tandai Diterima</button>` : ''}
             ${!isTrial && o.order_status==='done' ? `<button onclick="openExchangeCreate(${o.id})" class="text-xs px-4 py-2 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 font-bold border border-cyan-500/20 flex items-center gap-1.5"><i class="fa-solid fa-right-left"></i> Tukar Size</button>` : ''}
             ${!isTrial && isAdmin && !['cancelled','done','shipped'].includes(o.order_status) && (o.items||[]).length >= 2 ? `<button onclick="openSplitOrderModal()" title="Pisah jadi 2 pesanan (mis. sebagian diambil, sebagian dikirim)" class="text-xs px-4 py-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-400/25 flex items-center gap-1.5"><i class="fa-solid fa-arrows-split-up-and-left"></i> Pisah Pesanan</button>` : ''}
-            ${!isTrial && isAdmin && o.payment_status === 'paid' && !['shipped','done','cancelled'].includes(o.order_status) && !Number(o.additional_amount_due || 0) && (o.items||[]).some(i => !i.bordir_nama && !i.bordir_logo && catCanBordir(i.category)) ? `<button onclick="openAddBordirModal()" title="Customer minta tambah bordir setelah bayar" class="text-xs px-4 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 font-bold border border-teal-400/25 flex items-center gap-1.5"><i class="fa-solid fa-plus"></i> Tambah Bordir</button>` : ''}
+            ${!isTrial && isAdmin && !['packed','shipped','done','cancelled'].includes(o.order_status) && (o.payment_status !== 'paid' || !Number(o.additional_amount_due || 0)) && (o.items||[]).some(i => !i.bordir_nama && !i.bordir_logo && catCanBordir(i.category)) ? `<button onclick="openAddBordirModal()" title="${o.payment_status === 'paid' ? 'Customer minta tambah bordir setelah bayar' : 'Tambah bordir ke item yang lupa diinput'}" class="text-xs px-4 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 font-bold border border-teal-400/25 flex items-center gap-1.5"><i class="fa-solid fa-plus"></i> Tambah Bordir</button>` : ''}
             ${isAdmin && o.order_status !== 'done' && o.order_status !== 'cancelled' ? `<button onclick="openCancelOrder(${o.id})" class="text-xs px-4 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/40 text-red-400 font-bold border border-red-500/20 flex items-center gap-1.5 mt-2 sm:mt-0 sm:ml-6" title="Batalkan pesanan ini"><i class="fa-solid fa-ban"></i> Batalkan</button>` : ''}
         </div>`;
 
@@ -9557,10 +9557,21 @@ async function submitEditOrder() {
 function openAddBordirModal() {
     const o = window._currentOrder;
     if (!o) { toast('Pilih pesanan dulu', true); return; }
-    if (o.payment_status !== 'paid') { toast('Pesanan belum dibayar', true); return; }
-    if (Number(o.additional_amount_due || 0) > 0) {
-        toast('Masih ada selisih outstanding — konfirmasi yg lama dulu', true); return;
+    const sudahBayar = o.payment_status === 'paid';
+    if (sudahBayar && Number(o.additional_amount_due || 0) > 0) {
+        toast('Pesanan ini sudah pernah ditambah bordir setelah bayar. Tambahan berikutnya buat pesanan baru.', true); return;
     }
+    // Teks modal per mode: belum bayar = bordir langsung masuk tagihan utama
+    // (tanpa selisih & tanpa WA tagihan), sudah bayar = alur selisih seperti dulu.
+    document.getElementById('add-bordir-title').textContent = sudahBayar ? 'Tambah Bordir Setelah Bayar' : 'Tambah Bordir';
+    document.getElementById('add-bordir-sub').textContent = sudahBayar
+        ? 'Customer berubah pikiran setelah order paid. Sistem hitung selisih, generate WA, admin konfirmasi setelah customer bayar.'
+        : 'Untuk bordir yang lupa diinput. Harga bordir langsung masuk ke total pesanan (belum dibayar), tanpa tagihan selisih.';
+    document.getElementById('add-bordir-note').textContent = sudahBayar
+        ? 'Setelah simpan, status bordir di-reset ke "pending review" - istri review lagi setelah customer bayar selisih.'
+        : 'Setelah simpan, status bordir jadi "pending review". Kirim ulang invoice ke customer karena totalnya berubah.';
+    document.getElementById('add-bordir-preview-label').textContent = sudahBayar ? 'Selisih yang Harus Dibayar' : 'Tambahan Harga Bordir';
+    document.getElementById('add-bordir-submit-btn').textContent = sudahBayar ? 'Simpan & Generate WA' : 'Simpan Bordir';
     // Saring KATEGORI juga, bukan cuma "belum punya bordir". Tanpa ini celana &
     // aksesoris ikut terdaftar di sini padahal Kasir memblokirnya — bordir bisa
     // ikut tertagih untuk barang yang tidak mungkin dibordir. Server menolak
@@ -9782,18 +9793,22 @@ async function submitAddBordir() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ items })
         });
-        toast(`✓ Tambahan bordir tercatat. Selisih Rp ${fmt(res.additional_amount_due)}.`);
+        const modeUnpaid = res && res.mode === 'unpaid';
+        toast(modeUnpaid
+            ? `✓ Bordir ditambahkan. Total pesanan sekarang Rp ${fmt(res.new_total_amount)}, kirim ulang invoice ke customer.`
+            : `✓ Tambahan bordir tercatat. Selisih Rp ${fmt(res.additional_amount_due)}.`);
         closeAddBordirModal();
         await viewOrder(o.id);
         // Refetch dari server, bukan render ulang cache — kalau tidak, kartu list
         // masih menampilkan status lama sampai user pindah menu.
         if (typeof loadOrders === 'function') await loadOrders();
-        // Auto-open WA tagihan ke customer
-        sendAdditionalPaymentWA(o.id);
+        // Auto-open WA tagihan selisih HANYA untuk pesanan yang sudah dibayar;
+        // pesanan belum bayar cukup dikirim ulang invoicenya.
+        if (!modeUnpaid) sendAdditionalPaymentWA(o.id);
     } catch (e) {
         toast('Gagal: ' + e.message, true);
     } finally {
-        btn.disabled = false; btn.innerHTML = 'Simpan & Generate WA';
+        btn.disabled = false; btn.innerHTML = (o.payment_status === 'paid') ? 'Simpan & Generate WA' : 'Simpan Bordir';
     }
 }
 

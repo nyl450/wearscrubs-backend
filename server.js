@@ -7195,10 +7195,21 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
     try {
         const order = await dbGet('SELECT * FROM orders WHERE id = $1', [req.params.id]);
         if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
-        if (order.payment_status !== 'paid')
-            return res.status(400).json({ error: 'Pesanan ini belum dibayar — gunakan Edit Pesanan biasa kalau mau ubah bordir.' });
+        // Dua mode (James, 1 Des 2026: "admin lupa input bordir"):
+        //  - SUDAH dibayar: bordir jadi tagihan SELISIH (additional_amount_due),
+        //    status kembali ke 'bordir' sampai istri tandai selesai.
+        //  - BELUM dibayar: bordir cukup masuk ke tagihan utama. Tidak ada selisih
+        //    dan status pesanan tidak diubah, karena customer belum membayar apa pun.
+        const sudahBayar = order.payment_status === 'paid';
         if (['shipped','done','cancelled','packed'].includes(order.order_status))
             return res.status(400).json({ error: 'Pesanan ini tidak bisa ditambah bordir (sudah dikemas/dikirim/selesai/dibatalkan)' });
+        if (order.order_source === 'test_size')
+            return res.status(400).json({ error: 'Temporary Order tidak bisa ditambah bordir.' });
+        // Sekali saja per pesanan: jalur selisih menjumlah additional_amount_due dan
+        // me-reset additional_paid_at, jadi tambahan kedua akan membuat selisih yang
+        // SUDAH lunas terlihat belum dibayar. (Aturan sama dengan tombol di dashboard.)
+        if (sudahBayar && Number(order.additional_amount_due || 0) > 0)
+            return res.status(400).json({ error: 'Pesanan ini sudah pernah ditambah bordir setelah bayar. Tambahan berikutnya buat sebagai pesanan baru.' });
 
         const { items: bordirRequests } = req.body;
         if (!Array.isArray(bordirRequests) || bordirRequests.length === 0)
@@ -7316,6 +7327,19 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
         if (totalAdditional <= 0)
             return res.status(400).json({ error: 'Total harga bordir tambahan harus > 0' });
 
+        // Entry bordir terikat ke baris lewat item_label "Produk (warna, size)",
+        // yang TIDAK memuat variant. Kalau ada baris lain berlabel sama yang ikut
+        // berbordir, invoice tidak bisa membedakan bordir milik baris mana.
+        const labelOf = (i) => `${i.product_name} (${i.color || '-'}, ${i.size || '-'})`;
+        const dimintaIds = new Set(itemUpdates.map(u => Number(u.id)));
+        for (const id of dimintaIds) {
+            const it = itemMap.get(id);
+            const kembar = orderItems.find(o2 => Number(o2.id) !== id && labelOf(o2) === labelOf(it)
+                && (o2.bordir_nama || o2.bordir_logo || dimintaIds.has(Number(o2.id))));
+            if (kembar)
+                return res.status(409).json({ error: `Ada item lain "${labelOf(it)}" (nama + warna + size sama) yang juga berbordir. Invoice tidak bisa membedakan bordirnya. Ganti size/warna salah satunya, atau buat pesanan terpisah.` });
+        }
+
         // Rebuild embroidery_details: keep yg lama + append baru.
         // Externalize base64 logo dataURL → Supabase Storage (anti DB bloat, mirror
         // POST /api/orders behavior). Yg gagal upload di-fallback ke base64 (never block).
@@ -7325,6 +7349,52 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
 
         const newHasNama = order.has_bordir_nama || newEntries.some(e => e.type === 'nama');
         const newHasLogo = order.has_bordir_logo || newEntries.some(e => e.type === 'logo');
+
+        if (!sudahBayar) {
+            // Total dihitung ulang dengan aturan yang SAMA dengan Ubah/Hapus Item:
+            // diskon persen murni ikut naik, diskon nominal khusus dipertahankan.
+            const oldProductTotal = orderItems.reduce((t, r) => t + Number(r.price || 0) * Number(r.quantity || 0), 0);
+            const newProductTotal = oldProductTotal + totalAdditional;
+            const pct = Number(order.discount_percent || 0);
+            const oldDisc = Number(order.discount_amount || 0);
+            const wasPlainPct = pct > 0 && oldDisc === Math.round(oldProductTotal * pct / 100);
+            const newDisc = Math.max(0, Math.min(
+                wasPlainPct ? Math.round(newProductTotal * pct / 100) : oldDisc, newProductTotal));
+            const ship = Number(order.shipping_cost || 0);
+            const oldTotal = oldProductTotal - Math.max(0, Math.min(oldDisc, oldProductTotal)) + ship;
+            const newTotal = newProductTotal - newDisc + ship;
+            const desk = itemUpdates.map(u => {
+                const it = itemMap.get(Number(u.id));
+                return `${it.product_name} ${it.size}${u.bordir_nama ? ' +nama' : ''}${u.bordir_logo ? ' +logo' : ''}`;
+            }).join(', ');
+            await withTransaction(async (client) => {
+                for (const u of itemUpdates) {
+                    await client.query(
+                        `UPDATE order_items SET bordir_nama = $1, bordir_nama_price = $2,
+                                bordir_logo = $3, bordir_logo_price = $4, price = price + $5
+                          WHERE id = $6`,
+                        [!!u.bordir_nama, u.bordir_nama_price, !!u.bordir_logo, u.bordir_logo_price,
+                         (u.bordir_nama_price || 0) + (u.bordir_logo_price || 0), u.id]);
+                }
+                await client.query(
+                    `UPDATE orders SET embroidery_details = $1, has_bordir_nama = $2, has_bordir_logo = $3,
+                                       bordir_status = 'pending', total_amount = $4, discount_amount = $5,
+                                       updated_at = NOW()
+                      WHERE id = $6`,
+                    [JSON.stringify(mergedEntries), newHasNama, newHasLogo, newTotal, newDisc, order.id]);
+                await client.query(
+                    `INSERT INTO order_photos (order_id, step, photo_url, note, performed_by) VALUES ($1,'edit',NULL,$2,$3)`,
+                    [order.id, `Tambah bordir (belum bayar): ${desk} · total Rp ${oldTotal} → Rp ${newTotal}`, req.user.username]);
+            });
+            return res.json({
+                message: 'Bordir ditambahkan ke pesanan',
+                mode: 'unpaid',
+                additional_amount_due: 0,
+                bordir_total: totalAdditional,
+                new_total_amount: newTotal,
+            });
+        }
+
         const newTotalAmount = Number(order.total_amount) + totalAdditional;
         const newAdditionalDue = Number(order.additional_amount_due || 0) + totalAdditional;
         const auditNote = ((order.notes || '').trim() + (order.notes ? '\n' : '') +
@@ -7372,6 +7442,7 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
 
         res.json({
             message: 'Bordir tambahan dicatat',
+            mode: 'paid',
             additional_amount_due: newAdditionalDue,
             new_total_amount: newTotalAmount
         });
