@@ -125,6 +125,28 @@ async function run() {
     r = await api('DELETE', '/api/orders/900/items/9999');
     check('item tak dikenal -> 404', r.status === 404, r.body);
 
+    group('7. Jadikan Free & batal free');
+    seed();
+    const free92 = (fields, token) => api('PUT', '/api/orders/900/items/92',
+        { product_id: 2, color: 'charcoal-grey', variant_type: 'panjang', size: 'L', quantity: 1, ...fields }, token);
+    r = await free92({ is_bonus: 'true' }, STAF);
+    check('staf non-admin -> 403', r.status === 403, r.body);
+    r = await free92({ is_bonus: 'true', custom_price: 100000 });
+    check('free + harga khusus -> 400', r.status === 400, r.body);
+    r = await free92({ is_bonus: 'true' });
+    check('200', r.status === 200, r.body);
+    let b = one('SELECT price, is_bonus, bordir_nama FROM order_items WHERE id = 92');
+    check('baris Rp 0, is_bonus, bordir tetap', Number(b.price) === 0 && b.is_bonus === true && b.bordir_nama === true, b);
+    check('total 805.000 -> 520.000', Number(one('SELECT total_amount FROM orders WHERE id = 900').total_amount) === 520000);
+    check('riwayat mencatat FREE', /dijadikan FREE/.test(one(`SELECT note FROM order_photos WHERE order_id = 900`).note));
+    r = await free92({ is_bonus: 'true' });
+    check('simpan lagi tanpa perubahan -> 400', r.status === 400, r.body);
+    r = await free92({ is_bonus: 'false' });
+    b = one('SELECT price, is_bonus FROM order_items WHERE id = 92');
+    check('batal free: harga katalog 265.000 + nama 20.000', r.status === 200 && Number(b.price) === 285000 && b.is_bonus === false, [r.body, b]);
+    r = await free92({ is_bonus: 'false' }, STAF);
+    check('staf kirim status yang sama (tidak mengubah free) tetap boleh ubah lain', r.status === 400 && !/admin/.test(JSON.stringify(r.body)), r.body);
+
     finish();
 }
 run().catch(e => { console.error(e); process.exit(1); });

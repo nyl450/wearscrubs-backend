@@ -2556,7 +2556,7 @@
     <div class="p-5 space-y-4">
       <p id="add-bordir-order-code" class="text-xs font-mono text-white/40"></p>
       <div class="bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2.5 text-[11px] text-amber-200">
-        <i class="fa-solid fa-info-circle"></i> Hanya item yang <strong>belum punya bordir</strong> bisa ditambah (aturan: 1 nama + 1 logo per baju). <span id="add-bordir-note">Setelah simpan, status bordir di-reset ke "pending review" — istri review lagi setelah customer bayar selisih.</span>
+        <i class="fa-solid fa-info-circle"></i> Hanya bordir yang <strong>belum ada</strong> di baju itu yang bisa ditambah (aturan: 1 nama + 1 logo per baju). Item FREE: bordirnya ikut gratis. <span id="add-bordir-note">Setelah simpan, status bordir di-reset ke "pending review" — istri review lagi setelah customer bayar selisih.</span>
       </div>
 
       <div>
@@ -9087,7 +9087,7 @@ async function viewOrder(id) {
             ${o.order_status==='shipped' ? `<button onclick="confirmMarkDone(${o.id})" class="text-xs px-4 py-2 rounded-xl bg-gray-600 hover:bg-gray-500 text-white font-bold flex items-center gap-1.5"><i class="fa-solid fa-check-double"></i> Tandai Diterima</button>` : ''}
             ${!isTrial && o.order_status==='done' ? `<button onclick="openExchangeCreate(${o.id})" class="text-xs px-4 py-2 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/40 text-cyan-300 font-bold border border-cyan-500/20 flex items-center gap-1.5"><i class="fa-solid fa-right-left"></i> Tukar Size</button>` : ''}
             ${!isTrial && isAdmin && !['cancelled','done','shipped'].includes(o.order_status) && (o.items||[]).length >= 2 ? `<button onclick="openSplitOrderModal()" title="Pisah jadi 2 pesanan (mis. sebagian diambil, sebagian dikirim)" class="text-xs px-4 py-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-400/25 flex items-center gap-1.5"><i class="fa-solid fa-arrows-split-up-and-left"></i> Pisah Pesanan</button>` : ''}
-            ${!isTrial && isAdmin && !['packed','shipped','done','cancelled'].includes(o.order_status) && (o.payment_status !== 'paid' || !Number(o.additional_amount_due || 0)) && (o.items||[]).some(i => !i.bordir_nama && !i.bordir_logo && catCanBordir(i.category)) ? `<button onclick="openAddBordirModal()" title="${o.payment_status === 'paid' ? 'Customer minta tambah bordir setelah bayar' : 'Tambah bordir ke item yang lupa diinput'}" class="text-xs px-4 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 font-bold border border-teal-400/25 flex items-center gap-1.5"><i class="fa-solid fa-plus"></i> Tambah Bordir</button>` : ''}
+            ${!isTrial && isAdmin && !['packed','shipped','done','cancelled'].includes(o.order_status) && (o.payment_status !== 'paid' || !Number(o.additional_amount_due || 0)) && (o.items||[]).some(i => (!i.bordir_nama || !i.bordir_logo) && catCanBordir(i.category)) ? `<button onclick="openAddBordirModal()" title="${o.payment_status === 'paid' ? 'Customer minta tambah bordir setelah bayar' : 'Tambah bordir ke item yang lupa diinput'}" class="text-xs px-4 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 font-bold border border-teal-400/25 flex items-center gap-1.5"><i class="fa-solid fa-plus"></i> Tambah Bordir</button>` : ''}
             ${isAdmin && o.order_status !== 'done' && o.order_status !== 'cancelled' ? `<button onclick="openCancelOrder(${o.id})" class="text-xs px-4 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/40 text-red-400 font-bold border border-red-500/20 flex items-center gap-1.5 mt-2 sm:mt-0 sm:ml-6" title="Batalkan pesanan ini"><i class="fa-solid fa-ban"></i> Batalkan</button>` : ''}
         </div>`;
 
@@ -9576,12 +9576,13 @@ function openAddBordirModal() {
     // aksesoris ikut terdaftar di sini padahal Kasir memblokirnya — bordir bisa
     // ikut tertagih untuk barang yang tidak mungkin dibordir. Server menolak
     // juga; ini supaya tidak muncul sejak awal.
-    const unbordired = (o.items || []).filter(i => !i.bordir_nama && !i.bordir_logo);
+    // Baju yang baru punya nama masih bisa ditambah logo (dan sebaliknya).
+    const unbordired = (o.items || []).filter(i => !i.bordir_nama || !i.bordir_logo);
     const eligible = unbordired.filter(i => catCanBordir(i.category));
     if (eligible.length === 0) {
         toast(unbordired.length
             ? 'Item yang belum dibordir kategorinya tidak bisa dibordir (bordir hanya Atasan, Gown, Set & Cap)'
-            : 'Semua item sudah punya bordir — tidak bisa tambah lagi', true);
+            : 'Semua item sudah punya bordir nama + logo, tidak bisa tambah lagi', true);
         return;
     }
 
@@ -9589,17 +9590,19 @@ function openAddBordirModal() {
 
     const list = document.getElementById('add-bordir-items-list');
     list.innerHTML = eligible.map(i => `
-        <div class="bg-white/3 border border-white/10 rounded-xl p-3 space-y-2.5" data-item-id="${i.id}" data-qty="${i.quantity}" data-cat="${esc(i.category || '')}">
+        <div class="bg-white/3 border border-white/10 rounded-xl p-3 space-y-2.5" data-item-id="${i.id}" data-qty="${i.quantity}" data-cat="${esc(i.category || '')}" data-bonus="${i.is_bonus ? 1 : 0}">
             <label class="flex items-start gap-2.5 cursor-pointer">
                 <input type="checkbox" class="ab-pick mt-1 w-4 h-4 accent-teal-500 shrink-0" onchange="abOnPickChange(this)">
                 <div class="flex-1 min-w-0">
                     <p class="text-sm font-semibold">${esc(i.product_name)}</p>
-                    <p class="text-[11px] text-white/40">${esc(i.size)} · ${esc(i.color)}${i.variant_type && i.variant_type !== 'null' ? ' · ' + esc(i.variant_type) : ''} · x${i.quantity}</p>
+                    <p class="text-[11px] text-white/40">${esc(i.size)} · ${esc(i.color)}${i.variant_type && i.variant_type !== 'null' ? ' · ' + esc(i.variant_type) : ''} · x${i.quantity}${i.is_bonus ? ' · <span class="text-amber-300">FREE, bordir ikut gratis</span>' : ''}</p>
+                    ${i.bordir_nama ? '<p class="text-[11px] text-teal-300/70">Sudah ada bordir nama, tinggal tambah logo</p>' : ''}
+                    ${i.bordir_logo ? '<p class="text-[11px] text-rose-300/70">Sudah ada bordir logo, tinggal tambah nama</p>' : ''}
                 </div>
             </label>
             <div class="ab-detail hidden pl-7 space-y-3">
                 <!-- Nama -->
-                <div class="bg-teal-500/5 border border-teal-400/20 rounded-lg p-2.5">
+                <div class="bg-teal-500/5 border border-teal-400/20 rounded-lg p-2.5${i.bordir_nama ? ' hidden' : ''}">
                     <label class="flex items-center gap-2 text-xs font-bold text-teal-200 mb-2">
                         <input type="checkbox" class="ab-want-nama w-3.5 h-3.5 accent-teal-500" onchange="abOnToggleNama(this)">
                         ✏️ Bordir Nama
@@ -9617,7 +9620,7 @@ function openAddBordirModal() {
                     </div>
                 </div>
                 <!-- Logo -->
-                <div class="bg-rose-500/5 border border-rose-400/20 rounded-lg p-2.5">
+                <div class="bg-rose-500/5 border border-rose-400/20 rounded-lg p-2.5${i.bordir_logo ? ' hidden' : ''}">
                     <label class="flex items-center gap-2 text-xs font-bold text-rose-200 mb-2">
                         <input type="checkbox" class="ab-want-logo w-3.5 h-3.5 accent-rose-500" onchange="abOnToggleLogo(this)">
                         🎨 Bordir Logo
@@ -9690,6 +9693,7 @@ function updateAddBordirPreview() {
     document.querySelectorAll('#add-bordir-items-list [data-item-id]').forEach(w => {
         const pick = w.querySelector('.ab-pick');
         if (!pick || !pick.checked) return;
+        if (w.dataset.bonus === '1') return;   // item free: bordirnya ikut gratis
         const qty = parseInt(w.dataset.qty || 1);
         if (w.querySelector('.ab-want-nama')?.checked) {
             total += (parseInt(w.querySelector('.ab-nama-price')?.value || 0)) * qty;
@@ -11486,6 +11490,10 @@ async function openEditItemModal(orderId, itemId) {
                         </div>
                     </div>
                 </div>
+                <label id="ei-free-wrap" class="hidden mt-2.5 flex items-center gap-2 text-xs text-amber-200 cursor-pointer select-none">
+                    <input id="ei-free" type="checkbox" class="w-4 h-4 accent-amber-400" ${item.is_bonus ? 'checked' : ''} />
+                    Jadikan Free <span class="text-white/35">(produk + bordir Rp 0, stok tetap terpotong)</span>
+                </label>
                 <div id="ei-preview" class="mt-3 p-3 rounded-xl bg-white/4 border border-white/8 text-[11px] text-white/60 space-y-1">
                     <p class="text-white/40">Pilih varian untuk melihat harga barunya.</p>
                 </div>
@@ -11507,6 +11515,15 @@ async function openEditItemModal(orderId, itemId) {
     document.getElementById('ei-harga-khusus-wrap')?.classList.toggle('hidden', !akuAdminEi || !!item.is_bonus);
     const khususEl = document.getElementById('ei-harga-khusus');
     if (khususEl) khususEl.oninput = () => eiPreview();
+    // Jadikan Free: admin-only (server juga menolak staf). Harga khusus tidak
+    // berlaku untuk item free, jadi kotaknya disembunyikan selama dicentang.
+    document.getElementById('ei-free-wrap')?.classList.toggle('hidden', !akuAdminEi);
+    const freeEl = document.getElementById('ei-free');
+    if (freeEl) freeEl.onchange = () => {
+        document.getElementById('ei-harga-khusus-wrap')?.classList.toggle('hidden', !akuAdminEi || freeEl.checked);
+        if (freeEl.checked && khususEl) khususEl.value = '';
+        eiPreview();
+    };
 
     try {
         if (!_editItemProducts) {
@@ -11636,11 +11653,13 @@ function eiPreview() {
     const logoP = it.bordir_logo ? Number(it.bordir_logo_price ?? 30000) : 0;
     const base = (prod.price_by_type && variant && variant !== 'null' && prod.price_by_type[variant] != null)
         ? Number(prod.price_by_type[variant]) : Number(prod.price || 0);
+    const freeEl = document.getElementById('ei-free');
+    const bonus = freeEl ? freeEl.checked : !!it.is_bonus;
     const khusus = parseInt(document.getElementById('ei-harga-khusus')?.value, 10);
-    const pakaiKhusus = !it.is_bonus && Number.isInteger(khusus) && khusus > 0;
-    const newUnit = it.is_bonus ? 0 : (pakaiKhusus ? khusus : base) + namaP + logoP;
+    const pakaiKhusus = !bonus && Number.isInteger(khusus) && khusus > 0;
+    const newUnit = bonus ? 0 : (pakaiKhusus ? khusus : base) + namaP + logoP;
     // Varian sama tapi harga beda = tetap perubahan (membetulkan harga lama).
-    const unchanged = variantSama && newUnit === Number(it.price || 0);
+    const unchanged = variantSama && newUnit === Number(it.price || 0) && bonus === !!it.is_bonus;
 
     const items = (o.items || []);
     const oldProductTotal = items.reduce((s, r) => s + Number(r.price || 0) * Number(r.quantity || 0), 0);
@@ -11662,9 +11681,9 @@ function eiPreview() {
         : `<span class="text-white/40 line-through">Rp ${fmt(a)}</span> → <span class="text-green-400 font-bold">Rp ${fmt(b)}</span>`;
 
     box.innerHTML = `
-        <p>Harga satuan: ${arrow(Number(it.price || 0), newUnit)}${it.is_bonus ? ' <span class="text-amber-300">(bonus — tetap gratis)</span>' : ''}${(namaP + logoP) > 0 && !it.is_bonus ? ` <span class="text-white/35">(produk Rp ${fmt(pakaiKhusus ? khusus : base)} + bordir Rp ${fmt(namaP + logoP)})</span>` : ''}</p>
+        <p>Harga satuan: ${arrow(Number(it.price || 0), newUnit)}${bonus ? ' <span class="text-amber-300">(FREE)</span>' : ''}${(namaP + logoP) > 0 && !bonus ? ` <span class="text-white/35">(produk Rp ${fmt(pakaiKhusus ? khusus : base)} + bordir Rp ${fmt(namaP + logoP)})</span>` : ''}</p>
         ${pakaiKhusus ? `<p class="text-amber-300/80">Harga khusus dipakai, harga katalognya Rp ${fmt(base)}.</p>` : ''}
-        ${variantSama && !unchanged && !pakaiKhusus ? '<p class="text-white/35">Barang tetap sama, harganya disesuaikan ke harga katalog terbaru.</p>' : ''}
+        ${variantSama && !unchanged && !pakaiKhusus && !bonus && !it.is_bonus ? '<p class="text-white/35">Barang tetap sama, harganya disesuaikan ke harga katalog terbaru.</p>' : ''}
         <p>Subtotal baris${qty !== oldQty ? ` (×${oldQty} → ×${qty})` : ` (×${qty})`}: ${arrow(Number(it.price || 0) * oldQty, newUnit * qty)}</p>
         ${newDisc !== oldDisc ? `<p>Diskon: ${arrow(oldDisc, newDisc)}</p>` : ''}
         <p class="pt-1 border-t border-white/8">Total pesanan: ${arrow(oldTotal, newTotal)}</p>
@@ -11709,7 +11728,10 @@ async function submitEditItem(orderId, itemId) {
         fd.append('size', document.getElementById('ei-size').value);
         fd.append('quantity', document.getElementById('ei-qty').value);
         const khusus = parseInt(document.getElementById('ei-harga-khusus')?.value, 10);
-        if (Number.isInteger(khusus) && khusus > 0) fd.append('custom_price', String(khusus));
+        const freeEl = document.getElementById('ei-free');
+        const bonus = !!(freeEl && freeEl.checked);
+        if (!bonus && Number.isInteger(khusus) && khusus > 0) fd.append('custom_price', String(khusus));
+        if (freeEl) fd.append('is_bonus', bonus ? 'true' : 'false');
         if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan…'; }
         const res = await apiFetch(`/api/orders/${orderId}/items/${itemId}`, { method: 'PUT', body: fd });
         toast('✅ ' + (res.message || 'Item diperbarui'));

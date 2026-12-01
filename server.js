@@ -7231,15 +7231,21 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
         // Validate each requested item
         const newEntries = []; // utk append ke embroidery_details
         let totalAdditional = 0;
+        // Sidik isi bordir (tanpa label) — utk membandingkan bordir baris kembar.
+        const sigEntry = (e) => JSON.stringify([e.type, e.value || '', e.value_line2 || '', !!e.value_underline,
+            String(e.color || ''), String(e.position || '').toLowerCase()]);
+        const sigs = []; // [{id, label, type, sig}]
         const itemUpdates = []; // [{id, nama?, namaPrice?, logo?, logoPrice?}]
 
         for (const r of bordirRequests) {
             const item = itemMap.get(Number(r.item_id));
             if (!item) return res.status(400).json({ error: `Item ID ${r.item_id} bukan dari pesanan ini` });
-            if (item.bordir_nama || item.bordir_logo)
-                return res.status(400).json({ error: `Item "${item.product_name}" sudah punya bordir — tidak bisa ditambah lagi (1 nama + 1 logo per baju). Kalau perlu, buat order baru.` });
             const wantNama = !!r.bordir_nama;
             const wantLogo = !!r.bordir_logo;
+            // Aturan 1 nama + 1 logo per baju: baju yang sudah ada namanya masih
+            // boleh ditambah logo (dan sebaliknya), tapi jenis yang sama tidak dobel.
+            if ((wantNama && item.bordir_nama) || (wantLogo && item.bordir_logo))
+                return res.status(400).json({ error: `Item "${item.product_name}" sudah punya bordir ${wantNama && item.bordir_nama ? 'nama' : 'logo'} (1 nama + 1 logo per baju). Ubah lewat edit bordir.` });
             if (!wantNama && !wantLogo)
                 return res.status(400).json({ error: `Item "${item.product_name}": pilih minimal 1 (nama / logo)` });
             // Gate kategori — aturan yang sama dipakai Kasir & tukar item. Endpoint
@@ -7273,6 +7279,17 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
                 ? String(r.logo_pos).trim().toLowerCase() : bordirPosDefault(catForItem, 'logo');
             if (wantNama && wantLogo && namaPos === logoPos)
                 return res.status(400).json({ error: `Item "${item.product_name}": posisi nama & logo tidak boleh sama` });
+            // Bordir yang SUDAH ada di baju ini juga menempati posisi.
+            {
+                const lbl = `${item.product_name} (${item.color || '-'}, ${item.size || '-'})`;
+                const ada = (safeJSON(order.embroidery_details, []) || []).filter(e => e && e.item_label === lbl);
+                const tabrak = (tipeLain, pos) => ada.some(e => e.type === tipeLain && String(e.position || '').toLowerCase() === pos);
+                if ((wantNama && item.bordir_logo && tabrak('logo', namaPos)) || (wantLogo && item.bordir_nama && tabrak('nama', logoPos)))
+                    return res.status(400).json({ error: `Item "${item.product_name}": posisi itu sudah dipakai bordir yang ada. Pilih posisi lain.` });
+            }
+            // Item FREE: bordirnya ikut gratis (sama seperti bonus di Kasir). Harga
+            // bordir tetap dicatat di baris supaya kalau batal free, harganya kembali.
+            const gratis = !!item.is_bonus;
 
             const itemLabel = `${item.product_name} (${item.color || '-'}, ${item.size || '-'})`;
             // Variant disimpan di entry bordir — itemLabel tidak memuatnya, padahal
@@ -7297,7 +7314,8 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
                 if (r.nama_underline === true) entry.value_underline = true;
                 if (itemVariant) entry.variant_type = itemVariant;
                 newEntries.push(entry);
-                totalAdditional += namaPrice * Number(item.quantity);
+                sigs.push({ id: Number(item.id), label: itemLabel, type: 'nama', sig: sigEntry(entry) });
+                if (!gratis) totalAdditional += namaPrice * Number(item.quantity);
             }
             if (wantLogo) {
                 // logo_data opsional — admin bisa upload file di modal (base64 dataURL)
@@ -7315,29 +7333,44 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
                 };
                 if (itemVariant) logoEntry.variant_type = itemVariant;
                 newEntries.push(logoEntry);
-                totalAdditional += logoPrice * Number(item.quantity);
+                sigs.push({ id: Number(item.id), label: itemLabel, type: 'logo', sig: sigEntry(logoEntry) });
+                if (!gratis) totalAdditional += logoPrice * Number(item.quantity);
             }
             itemUpdates.push({
                 id: item.id,
                 bordir_nama: wantNama, bordir_nama_price: wantNama ? namaPrice : null,
-                bordir_logo: wantLogo, bordir_logo_price: wantLogo ? logoPrice : null
+                bordir_logo: wantLogo, bordir_logo_price: wantLogo ? logoPrice : null,
+                charge: gratis ? 0 : ((wantNama ? namaPrice : 0) + (wantLogo ? logoPrice : 0)),
             });
         }
 
-        if (totalAdditional <= 0)
+        // Pesanan belum bayar boleh total tambahan 0 (item free / bordir digratiskan).
+        // Sesudah bayar, tambahan 0 tidak perlu jalur selisih sama sekali.
+        if (sudahBayar && totalAdditional <= 0)
             return res.status(400).json({ error: 'Total harga bordir tambahan harus > 0' });
 
         // Entry bordir terikat ke baris lewat item_label "Produk (warna, size)",
         // yang TIDAK memuat variant. Kalau ada baris lain berlabel sama yang ikut
         // berbordir, invoice tidak bisa membedakan bordir milik baris mana.
+        // Pengecualian aman: semua baris kembar mendapat bordir jenis itu yang
+        // PERSIS SAMA (mis. logo klinik yang sama di 2 baju), jadi tidak ada yang
+        // perlu dibedakan.
         const labelOf = (i) => `${i.product_name} (${i.color || '-'}, ${i.size || '-'})`;
-        const dimintaIds = new Set(itemUpdates.map(u => Number(u.id)));
-        for (const id of dimintaIds) {
-            const it = itemMap.get(id);
-            const kembar = orderItems.find(o2 => Number(o2.id) !== id && labelOf(o2) === labelOf(it)
-                && (o2.bordir_nama || o2.bordir_logo || dimintaIds.has(Number(o2.id))));
-            if (kembar)
-                return res.status(409).json({ error: `Ada item lain "${labelOf(it)}" (nama + warna + size sama) yang juga berbordir. Invoice tidak bisa membedakan bordirnya. Ganti size/warna salah satunya, atau buat pesanan terpisah.` });
+        const entriLama = (safeJSON(order.embroidery_details, []) || []).filter(Boolean);
+        for (const sg of sigs) {
+            const it = itemMap.get(sg.id);
+            const kembarList = orderItems.filter(o2 => Number(o2.id) !== sg.id && labelOf(o2) === labelOf(it));
+            for (const w of kembarList) {
+                const diminta = sigs.find(x => x.id === Number(w.id) && x.type === sg.type);
+                const punya = sg.type === 'nama' ? w.bordir_nama : w.bordir_logo;
+                const lamaSama = punya && (() => {
+                    const lama = entriLama.filter(e => e.item_label === sg.label && e.type === sg.type);
+                    return lama.length > 0 && lama.every(e => sigEntry(e) === sg.sig);
+                })();
+                const aman = diminta ? diminta.sig === sg.sig : lamaSama;
+                if (!aman)
+                    return res.status(409).json({ error: `Ada item lain "${labelOf(it)}" (nama + warna + size sama). Bordir ${sg.type} untuk baju kembar seperti ini harus sama persis dan dipasang ke semua barisnya sekaligus, kalau tidak invoice tidak bisa membedakannya.` });
+            }
         }
 
         // Rebuild embroidery_details: keep yg lama + append baru.
@@ -7369,12 +7402,19 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
             }).join(', ');
             await withTransaction(async (client) => {
                 for (const u of itemUpdates) {
+                    // COALESCE: menambah logo ke baju yang sudah ada namanya tidak
+                    // boleh menghapus data bordir nama yang lama (dan sebaliknya).
                     await client.query(
-                        `UPDATE order_items SET bordir_nama = $1, bordir_nama_price = $2,
-                                bordir_logo = $3, bordir_logo_price = $4, price = price + $5
+                        `UPDATE order_items SET
+                                bordir_nama = COALESCE($1, bordir_nama),
+                                bordir_nama_price = COALESCE($2, bordir_nama_price),
+                                bordir_logo = COALESCE($3, bordir_logo),
+                                bordir_logo_price = COALESCE($4, bordir_logo_price),
+                                price = price + $5
                           WHERE id = $6`,
-                        [!!u.bordir_nama, u.bordir_nama_price, !!u.bordir_logo, u.bordir_logo_price,
-                         (u.bordir_nama_price || 0) + (u.bordir_logo_price || 0), u.id]);
+                        [u.bordir_nama ? true : null, u.bordir_nama_price,
+                         u.bordir_logo ? true : null, u.bordir_logo_price,
+                         u.charge, u.id]);
                 }
                 await client.query(
                     `UPDATE orders SET embroidery_details = $1, has_bordir_nama = $2, has_bordir_logo = $3,
@@ -7415,7 +7455,7 @@ app.post('/api/orders/:id/add-bordir', requireMenu('orders','edit'), async (req,
                      u.bordir_nama_price,
                      u.bordir_logo ? true : null,
                      u.bordir_logo_price,
-                     (u.bordir_nama_price || 0) + (u.bordir_logo_price || 0),
+                     u.charge,
                      u.id]
                 );
             }
@@ -8504,13 +8544,24 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         // menimpa harga katalog untuk kesepakatan tertentu; bordir tetap ditambahkan
         // di atasnya. Kosong = pakai harga katalog. Staf non-admin DITOLAK tegas,
         // bukan diabaikan diam-diam, supaya tidak mengira harganya sudah tersimpan.
+        // Jadikan Free / batal Free (admin-only, sama seperti is_bonus di Kasir):
+        // baris bonus = produk + bordir Rp 0, stok TETAP dipotong saat konfirmasi.
+        // Tidak dikirim = status bonus baris tidak berubah.
+        const rawBonus = bodyStr('is_bonus');
+        let newIsBonus = !!item.is_bonus;
+        if (rawBonus !== null) {
+            const mau = rawBonus === 'true' || rawBonus === '1';
+            if (mau !== !!item.is_bonus && req.user?.role !== 'admin')
+                return res.status(403).json({ error: 'Menjadikan item free hanya bisa dilakukan admin.' });
+            newIsBonus = mau;
+        }
         const rawKhusus = bodyStr('custom_price');
         let hargaKhusus = null;
         if (rawKhusus !== null) {
             if (req.user?.role !== 'admin')
                 return res.status(403).json({ error: 'Harga khusus hanya bisa diisi admin.' });
-            if (item.is_bonus)
-                return res.status(400).json({ error: 'Item bonus selalu Rp 0, harga khusus tidak berlaku.' });
+            if (newIsBonus)
+                return res.status(400).json({ error: 'Item free selalu Rp 0, harga khusus tidak berlaku.' });
             const n = Number(rawKhusus);
             if (!Number.isInteger(n) || n <= 0 || n > 100000000)
                 return res.status(400).json({ error: 'Harga khusus harus angka bulat lebih dari 0.' });
@@ -8554,11 +8605,11 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         const catalogPrice = (await hargaKatalogAktif(product, toVariant, toColor)).harga;
         const namaPrice = item.bordir_nama ? Number(item.bordir_nama_price ?? 20000) : 0;
         const logoPrice = item.bordir_logo ? Number(item.bordir_logo_price ?? 30000) : 0;
-        const newPrice = item.is_bonus ? 0 : ((hargaKhusus !== null ? hargaKhusus : catalogPrice) + namaPrice + logoPrice);
+        const newPrice = newIsBonus ? 0 : ((hargaKhusus !== null ? hargaKhusus : catalogPrice) + namaPrice + logoPrice);
         // Varian sama TAPI harga beda tetap dianggap perubahan: itulah cara
         // membetulkan harga lama (harga katalog sudah berubah sejak pesanan dibuat)
         // atau memasang/mencabut harga khusus tanpa mengganti barangnya.
-        if (variantSama && newPrice === Number(item.price || 0))
+        if (variantSama && newPrice === Number(item.price || 0) && newIsBonus === !!item.is_bonus)
             return res.status(400).json({ error: 'Tidak ada yang berubah' });
 
         // ── COGS snapshot ikut pindah ke produk baru ──────────────────────────────
@@ -8654,6 +8705,7 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         if (toVariant !== String(item.variant_type || 'null').trim()) changes.push(`variant ${item.variant_type} → ${toVariant}`);
         if (toSize !== String(item.size || '').trim()) changes.push(`size ${item.size} → ${toSize}`);
         if (toQty !== oldQty) changes.push(`qty ${oldQty} → ${toQty}`);
+        if (newIsBonus !== !!item.is_bonus) changes.push(newIsBonus ? 'dijadikan FREE' : 'batal free');
         if (newPrice !== Number(item.price || 0))
             changes.push(`harga Rp ${Number(item.price || 0)} → Rp ${newPrice}${hargaKhusus !== null ? ' (harga khusus)' : ''}`);
 
@@ -8662,9 +8714,10 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
                 `UPDATE order_items
                     SET product_id = $1, color = $2, variant_type = $3, size = $4,
                         quantity = $5, price = $6, unit_cogs = $7, total_cogs = $8,
-                        is_po = $9, po_fulfilled = CASE WHEN $9 THEN po_fulfilled ELSE FALSE END
+                        is_po = $9, po_fulfilled = CASE WHEN $9 THEN po_fulfilled ELSE FALSE END,
+                        is_bonus = $11
                   WHERE id = $10`,
-                [product.id, toColor, toVariant, toSize, toQty, newPrice, unitCogs, totalCogs, newIsPO, item.id]
+                [product.id, toColor, toVariant, toSize, toQty, newPrice, unitCogs, totalCogs, newIsPO, item.id, newIsBonus]
             );
             if (embChanged) {
                 await client.query(

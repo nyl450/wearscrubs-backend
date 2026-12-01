@@ -88,9 +88,48 @@ async function run() {
     seed();
     none(`INSERT INTO order_items (id, order_id, product_id, size, color, variant_type, quantity, price, bordir_nama, bordir_logo)
           VALUES (83, 800, 1, 'L', 'turquoise', 'pendek', 1, 270000, FALSE, FALSE)`);
-    r = await addBordir(800, [nama(), nama({ item_id: 83 })]);
-    check('dua baris label kembar sekaligus -> 409', r.status === 409, r.body);
+    r = await addBordir(800, [nama(), nama({ item_id: 83, nama_text: 'drg. Lain' })]);
+    check('dua baris label kembar, nama beda -> 409', r.status === 409, r.body);
     check('tidak ada yang tersimpan', embOf(800).length === 0);
+
+    group('3b. Logo untuk baju yang sudah ada namanya');
+    seed();
+    await addBordir(800, [nama()]);
+    const logo = (extra = {}) => ({ item_id: 81, bordir_logo: true, logo_color: 'Putih', logo_pos: 'kiri', logo_price: 30000, ...extra });
+    r = await addBordir(800, [nama({ nama_text: 'lain' })]);
+    check('nama dobel -> 400', r.status === 400, r.body);
+    r = await addBordir(800, [logo({ logo_pos: 'kanan' })]);
+    check('logo di posisi yang dipakai nama -> 400', r.status === 400, r.body);
+    r = await addBordir(800, [logo()]);
+    check('logo ditambah -> 200', r.status === 200, r.body);
+    let it2 = one('SELECT * FROM order_items WHERE id = 81');
+    check('nama tetap, logo nyala, harga 310.000 + 30.000', it2.bordir_nama === true && Number(it2.bordir_nama_price) === 20000
+        && it2.bordir_logo === true && Number(it2.price) === 340000, it2);
+    check('entry bordir jadi 2', embOf(800).length === 2);
+    check('total 590.000', Number(one('SELECT total_amount FROM orders WHERE id = 800').total_amount) === 590000);
+
+    group('3c. Item FREE: bordir ikut gratis');
+    seed();
+    none(`UPDATE order_items SET is_bonus = TRUE, price = 0 WHERE id = 81; UPDATE orders SET total_amount = 250000 WHERE id = 800`);
+    r = await addBordir(800, [logo()]);
+    check('200 walau tambahan Rp 0', r.status === 200, r.body);
+    it2 = one('SELECT * FROM order_items WHERE id = 81');
+    check('harga baris tetap 0, harga bordir tercatat', Number(it2.price) === 0 && Number(it2.bordir_logo_price) === 30000, it2);
+    check('total tetap 250.000', Number(one('SELECT total_amount FROM orders WHERE id = 800').total_amount) === 250000);
+
+    group('3d. Baju kembar (label sama) yang sudah bernama');
+    seed();
+    none(`INSERT INTO order_items (id, order_id, product_id, size, color, variant_type, quantity, price, bordir_nama, bordir_nama_price, bordir_logo, is_bonus)
+          VALUES (83, 800, 1, 'L', 'turquoise', 'panjang', 1, 310000, TRUE, 20000, FALSE, FALSE);
+          UPDATE order_items SET bordir_nama = TRUE, bordir_nama_price = 20000, price = 310000 WHERE id = 81;
+          UPDATE orders SET embroidery_details = '[{"type":"nama","item_label":"Taylor (turquoise, L)","value":"A","position":"kanan"},{"type":"nama","item_label":"Taylor (turquoise, L)","value":"B","position":"kanan"}]' WHERE id = 800`);
+    r = await addBordir(800, [logo()]);
+    check('logo cuma ke satu kembar -> 409', r.status === 409, r.body);
+    r = await addBordir(800, [logo(), logo({ item_id: 83, logo_color: 'Hitam' })]);
+    check('logo kembar beda warna -> 409', r.status === 409, r.body);
+    r = await addBordir(800, [logo(), logo({ item_id: 83 })]);
+    check('logo sama persis ke kedua kembar -> 200', r.status === 200, r.body);
+    check('entry jadi 4', embOf(800).length === 4);
 
     group('4. Pesanan lunas: alur selisih tetap, tambahan kedua ditolak');
     seed({ paid: true });
