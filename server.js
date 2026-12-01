@@ -4064,26 +4064,88 @@ app.get('/api/inventory/barcodes', requireMenu('inventory'), async (req, res) =>
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// GET /api/inventory/barcode/:code — baca satu hasil scan. Dipakai layar "Cek
-// kode" sekarang, dan nanti oleh Kasir / barang masuk / opname. Hanya MEMBACA;
-// tidak ada stok yang berubah di sini.
+// Baca satu kode hasil scan → varian di inventori. Dipakai layar "Cek kode",
+// scan Kasir, dan scan barang masuk, supaya aturan penolakannya sama di semua
+// pintu. Hanya MEMBACA. Hasil: { data } atau { status, error }.
+async function bacaBarcode(raw) {
+    const code = String(raw || '').trim();
+    if (!BARCODE_RE.test(code)) {
+        return { status: 400, error: 'Ini bukan barcode Wearscrubs (harus 8 angka berawalan 2).' };
+    }
+    const b = await dbGet(`SELECT code, product_id, size, color, variant_type FROM variant_barcodes WHERE code = $1`, [code]);
+    if (!b) return { status: 404, error: 'Kode ini belum terdaftar.' };
+    const inv = await dbGet(
+        `SELECT i.stock, i.variant_type AS inv_variant_type, p.name AS product_name, p.category, p.is_active
+           FROM inventory i JOIN products p ON p.id = i.product_id
+          WHERE i.product_id = $1 AND i.size = $2 AND i.color = $3
+            AND COALESCE(i.variant_type, 'null') = $4`,
+        [b.product_id, b.size, b.color, b.variant_type]);
+    if (!inv) return { status: 410, error: 'Varian ini sudah tidak ada di inventori (warna/ukurannya dicabut dari produk).' };
+    if (!inv.is_active) return { status: 410, error: `Produk ${inv.product_name} sedang nonaktif.` };
+    return { data: { ...b, product_name: inv.product_name, category: inv.category, stock: inv.stock },
+             invVariantType: inv.inv_variant_type };
+}
+
+// GET /api/inventory/barcode/:code — baca satu hasil scan. Tidak ada stok yang
+// berubah di sini.
 app.get('/api/inventory/barcode/:code', requireAuth(), async (req, res) => {
     try {
-        const code = String(req.params.code || '').trim();
-        if (!BARCODE_RE.test(code)) {
-            return res.status(400).json({ error: 'Ini bukan barcode Wearscrubs (harus 8 angka berawalan 2).' });
+        const r = await bacaBarcode(req.params.code);
+        if (r.error) return res.status(r.status).json({ error: r.error });
+        res.json(r.data);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/inventory/receive-scan — barang masuk yang SUDAH berlabel (mis.
+// stok kembali dari event). Body: { lines: [{ code, quantity }], note }.
+// SEMUA-ATAU-TIDAK-SAMA-SEKALI: satu kode bermasalah → tidak ada stok yang
+// berubah, supaya admin tidak perlu menebak baris mana yang sudah tersimpan
+// (menyimpan ulang sebagian = stok dobel). Kode yang sama digabung. Tiap
+// varian lewat terimaStokDalam(), jalur yang sama dengan form satuan.
+app.post('/api/inventory/receive-scan', requireMenu('inventory','edit'), async (req, res) => {
+    try {
+        const { lines, note } = req.body || {};
+        if (!Array.isArray(lines) || lines.length === 0)
+            return res.status(400).json({ error: 'Belum ada barang yang di-scan.' });
+        if (lines.length > 200) return res.status(400).json({ error: 'Maksimal 200 varian sekaligus.' });
+
+        const gabung = new Map();
+        for (const l of lines) {
+            const code = String(l && l.code || '').trim();
+            const qty = parseInt(l && l.quantity, 10);
+            if (!Number.isInteger(qty) || qty < 1 || qty > 999)
+                return res.status(400).json({ error: `Jumlah untuk kode ${code || '(kosong)'} harus 1 sampai 999.` });
+            gabung.set(code, (gabung.get(code) || 0) + qty);
         }
-        const b = await dbGet(`SELECT code, product_id, size, color, variant_type FROM variant_barcodes WHERE code = $1`, [code]);
-        if (!b) return res.status(404).json({ error: 'Kode ini belum terdaftar.' });
-        const inv = await dbGet(
-            `SELECT i.stock, p.name AS product_name, p.category, p.is_active
-               FROM inventory i JOIN products p ON p.id = i.product_id
-              WHERE i.product_id = $1 AND i.size = $2 AND i.color = $3
-                AND COALESCE(i.variant_type, 'null') = $4`,
-            [b.product_id, b.size, b.color, b.variant_type]);
-        if (!inv) return res.status(410).json({ error: 'Varian ini sudah tidak ada di inventori (warna/ukurannya dicabut dari produk).' });
-        if (!inv.is_active) return res.status(410).json({ error: `Produk ${inv.product_name} sedang nonaktif.` });
-        res.json({ ...b, product_name: inv.product_name, category: inv.category, stock: inv.stock });
+        const varian = [], gagal = [];
+        for (const [code, qty] of gabung) {
+            const r = await bacaBarcode(code);
+            if (r.error) gagal.push({ code, error: r.error });
+            else varian.push({ ...r.data, invVariantType: r.invVariantType, qty });
+        }
+        if (gagal.length) {
+            return res.status(400).json({ error: 'Ada kode yang tidak bisa diterima. Tidak ada stok yang diubah.', gagal });
+        }
+
+        const catatan = (typeof note === 'string' && note.trim()) ? note.trim().slice(0, 300) : 'Barang masuk (scan)';
+        const hasil = await withTransaction(async (client) => {
+            const out = [];
+            for (const v of varian) {
+                const r = await terimaStokDalam(client, {
+                    product_id: v.product_id, size: v.size, color: v.color, variant_type: v.invVariantType,
+                    qty: v.qty, isReject: false, note: catatan,
+                }, req.user.username);
+                out.push({ code: v.code, product_name: v.product_name, size: v.size, color: v.color,
+                           variant_type: v.variant_type, added: v.qty, before: r.before,
+                           stock_final: r.stockFinal, fulfilled_pos: r.fulfilledPOs });
+            }
+            return out;
+        });
+        invalidateCache('inventory');
+        const totalPcs = hasil.reduce((s, h) => s + h.added, 0);
+        const terpenuhi = [...new Set(hasil.flatMap(h => h.fulfilled_pos))];
+        res.json({ message: `${totalPcs} pcs dari ${hasil.length} varian masuk ke stok`,
+                   total_pcs: totalPcs, lines: hasil, fulfilled_pos: terpenuhi });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -4386,6 +4448,53 @@ async function alokasiPreOrderFifo(client, v, stokSekarang, username) {
     return { fulfilled, stockFinal };
 }
 
+// Satu jalur "terima stok" untuk SEMUA pintu masuk (form satuan & hasil scan),
+// supaya pencatatan riwayat dan alokasi Pre-Order FIFO tidak pernah berbeda.
+// Wajib dipanggil di dalam withTransaction. Atomic: kunci baris → baca →
+// tambah → catat movement → penuhi PO.
+async function terimaStokDalam(client, { product_id, size, color, variant_type, qty, isReject, note }, username) {
+    const curRes = await client.query(
+        'SELECT stock, stock_reject FROM inventory WHERE product_id=$1 AND size=$2 AND color=$3 AND variant_type=$4 FOR UPDATE',
+        [product_id, size, color, variant_type]
+    );
+    const cur = curRes.rows[0];
+    const normalBefore = cur ? parseInt(cur.stock || 0) : 0;
+    const rejectBefore = cur ? parseInt(cur.stock_reject || 0) : 0;
+    const before = isReject ? rejectBefore : normalBefore;
+    const after  = before + qty;
+
+    if (isReject) {
+        await client.query(
+            `INSERT INTO inventory (product_id, size, color, variant_type, stock, stock_reject) VALUES ($1,$2,$3,$4,0,$5)
+             ON CONFLICT(product_id, size, color, variant_type) DO UPDATE SET stock_reject = $6`,
+            [product_id, size, color, variant_type, after, after]
+        );
+    } else {
+        await client.query(
+            `INSERT INTO inventory (product_id, size, color, variant_type, stock, stock_reject) VALUES ($1,$2,$3,$4,$5,0)
+             ON CONFLICT(product_id, size, color, variant_type) DO UPDATE SET stock = $6`,
+            [product_id, size, color, variant_type, after, after]
+        );
+    }
+    await client.query(
+        `INSERT INTO stock_movements
+         (product_id, size, color, variant_type, movement_type, quantity_change, quantity_before, quantity_after, note, admin_user, is_reject)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [product_id, size, color, variant_type, isReject ? 'receive_reject' : 'receive',
+         qty, before, after, note || (isReject ? 'Terima stok reject' : 'Terima stok baru'),
+         username, isReject]
+    );
+
+    // Alokasi Pre-Order FIFO: lihat alokasiPreOrderFifo(). Stok reject tidak
+    // pernah memenuhi PO.
+    let fulfilledPOs = [], stockFinal = after;
+    if (!isReject) {
+        const alok = await alokasiPreOrderFifo(client, { product_id, size, color, variant_type }, after, username);
+        fulfilledPOs = alok.fulfilled; stockFinal = alok.stockFinal;
+    }
+    return { before, after, fulfilledPOs, stockFinal };
+}
+
 app.post('/api/inventory/receive', requireMenu('inventory','edit'), async (req, res) => {
     try {
         const { product_id, size, color, variant_type, quantity, note, stock_type } = req.body;
@@ -4396,49 +4505,8 @@ app.post('/api/inventory/receive', requireMenu('inventory','edit'), async (req, 
             return res.status(400).json({ error: 'Jumlah harus lebih dari 0' });
 
         const isReject = stock_type === 'reject';
-        // Atomic: lock row → read current → update → log movement → allocate POs (FIFO)
-        const result = await withTransaction(async (client) => {
-            const curRes = await client.query(
-                'SELECT stock, stock_reject FROM inventory WHERE product_id=$1 AND size=$2 AND color=$3 AND variant_type=$4 FOR UPDATE',
-                [product_id, size, color, variant_type]
-            );
-            const cur = curRes.rows[0];
-            const normalBefore = cur ? parseInt(cur.stock || 0) : 0;
-            const rejectBefore = cur ? parseInt(cur.stock_reject || 0) : 0;
-            const before = isReject ? rejectBefore : normalBefore;
-            const after  = before + qty;
-
-            if (isReject) {
-                await client.query(
-                    `INSERT INTO inventory (product_id, size, color, variant_type, stock, stock_reject) VALUES ($1,$2,$3,$4,0,$5)
-                     ON CONFLICT(product_id, size, color, variant_type) DO UPDATE SET stock_reject = $6`,
-                    [product_id, size, color, variant_type, after, after]
-                );
-            } else {
-                await client.query(
-                    `INSERT INTO inventory (product_id, size, color, variant_type, stock, stock_reject) VALUES ($1,$2,$3,$4,$5,0)
-                     ON CONFLICT(product_id, size, color, variant_type) DO UPDATE SET stock = $6`,
-                    [product_id, size, color, variant_type, after, after]
-                );
-            }
-            await client.query(
-                `INSERT INTO stock_movements
-                 (product_id, size, color, variant_type, movement_type, quantity_change, quantity_before, quantity_after, note, admin_user, is_reject)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-                [product_id, size, color, variant_type, isReject ? 'receive_reject' : 'receive',
-                 qty, before, after, note || (isReject ? 'Terima stok reject' : 'Terima stok baru'),
-                 req.user.username, isReject]
-            );
-
-            // Alokasi Pre-Order FIFO: lihat alokasiPreOrderFifo(). Stok reject tidak
-            // pernah memenuhi PO.
-            let fulfilledPOs = [], stockFinal = after;
-            if (!isReject) {
-                const alok = await alokasiPreOrderFifo(client, { product_id, size, color, variant_type }, after, req.user.username);
-                fulfilledPOs = alok.fulfilled; stockFinal = alok.stockFinal;
-            }
-            return { before, after, fulfilledPOs, stockFinal };
-        });
+        const result = await withTransaction(client => terimaStokDalam(client,
+            { product_id, size, color, variant_type, qty, isReject, note }, req.user.username));
 
         invalidateCache('inventory');
         const fulfilled = result.fulfilledPOs || [];

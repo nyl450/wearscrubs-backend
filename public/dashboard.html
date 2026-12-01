@@ -792,6 +792,12 @@
                     <i class="fa-solid fa-square-check"></i>
                     <span id="inv-bulk-label">Pilih Banyak</span>
                 </button>
+                <button id="inv-scanmasuk-btn" onclick="openScanMasuk()"
+                    class="edit-action flex items-center gap-2 text-xs font-bold px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-400/20 text-emerald-300 hover:bg-emerald-500/20 transition"
+                    title="Terima barang yang SUDAH berlabel dengan scan (mis. stok kembali dari event)">
+                    <i class="fa-solid fa-barcode"></i>
+                    <span>Scan Barang Masuk</span>
+                </button>
                 <button id="inv-opname-btn" onclick="toggleOpnameMode()"
                     class="edit-action flex items-center gap-2 text-xs font-bold px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white/70 hover:bg-white/10 transition"
                     title="Saat aktif: setiap perubahan stok dicatat dengan alasan 'Stock Opname Awal'">
@@ -1152,6 +1158,19 @@
 
             <!-- ─────────── SINGLE LINE MODE (default — existing behavior) ─────────── -->
             <div id="kasir-single-mode">
+              <!-- Scan barcode hangtag → mengisi baris di bawah (BUKAN jalur pesanan
+                   baru). Harga, diskon, bordir, PO tetap dihitung form yang sama;
+                   stok tetap dipotong saat pembayaran dikonfirmasi. -->
+              <div class="mb-3 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                <div class="flex items-center gap-2">
+                  <i class="fa-solid fa-barcode text-white/40 shrink-0"></i>
+                  <input id="kasir-scan" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+                    placeholder="Scan barcode hangtag di sini"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();kasirScanMasuk(this);}"
+                    class="flex-1 min-w-0 !py-2 font-mono tracking-wider" aria-label="Scan barcode" />
+                </div>
+                <p id="kasir-scan-status" class="text-[11px] text-white/35 mt-1.5">Setiap scan menambah 1 pcs. Varian yang sama di-scan lagi = jumlahnya bertambah.</p>
+              </div>
               <div id="wa-items-container" class="space-y-3"></div>
               <button onclick="waAddItem()" class="mt-3 w-full py-2.5 rounded-xl border border-dashed border-white/10 text-white/40 hover:text-white hover:border-white/25 text-sm font-medium transition-all flex items-center justify-center gap-2">
                 <i class="fa-solid fa-plus text-xs"></i> Tambah Produk
@@ -3046,6 +3065,13 @@
                 <input id="rsm-qty" type="number" min="1" value="1" placeholder="Qty"
                     class="!py-3 !text-center !text-lg !font-bold w-full">
             </div>
+            <!-- Barang dari konveksi datang TANPA label: setelah diterima, label
+                 sejumlah yang masuk saja (bukan total stok) masuk antrian cetak. -->
+            <label id="rsm-lbl-wrap" class="flex items-start gap-2.5 rounded-xl border border-indigo-400/20 bg-indigo-500/5 px-3 py-2.5 cursor-pointer select-none">
+                <input id="rsm-lbl" type="checkbox" checked class="mt-0.5 w-4 h-4 accent-indigo-400 shrink-0">
+                <span class="text-xs text-white/70 leading-snug">Masukkan <strong id="rsm-lbl-n" class="text-white">1</strong> label ke antrian cetak
+                    <span class="block text-[10px] text-white/35 mt-0.5">Matikan kalau barangnya sudah berlabel. Cetak dari Inventori, lalu Barcode.</span></span>
+            </label>
             <!-- Note -->
             <div>
                 <label class="block text-xs text-white/50 mb-1.5">Catatan (opsional)</label>
@@ -3068,6 +3094,44 @@
             <button onclick="submitReceiveStock()" id="rsm-submit-btn" class="flex-1 py-3 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm font-bold transition flex items-center justify-center gap-2">
                 <i class="fa-solid fa-box-archive"></i> Terima Stok
             </button>
+        </div>
+    </div>
+</div>
+
+<!-- ═══ SCAN BARANG MASUK (sistem scan, Tahap 2) ═══════════════════════════════
+     Untuk barang yang SUDAH berlabel. Disimpan sekaligus: semua masuk stok,
+     atau tidak ada sama sekali (lihat /api/inventory/receive-scan). -->
+<div id="scan-masuk-modal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-[1001] hidden items-center justify-center p-4">
+    <div class="bg-darkcard border border-darkborder rounded-2xl w-full max-w-lg max-h-[92vh] flex flex-col">
+        <div class="flex items-start justify-between gap-3 px-5 py-4 border-b border-darkborder">
+            <div>
+                <h3 class="font-bold text-base">Scan Barang Masuk</h3>
+                <p class="text-xs text-white/40 mt-0.5 leading-snug">Untuk barang yang sudah berlabel, mis. stok kembali dari event. Barang baru dari konveksi (belum berlabel): pakai tombol terima stok di varian itu.</p>
+            </div>
+            <button onclick="closeScanMasuk()" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/10 text-white/60" aria-label="Tutup">
+                <i class="fa-solid fa-xmark text-sm"></i>
+            </button>
+        </div>
+        <div class="px-5 pt-4 space-y-2">
+            <div class="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 focus-within:border-emerald-400/40">
+                <i class="fa-solid fa-barcode text-white/40 shrink-0"></i>
+                <input id="sm-scan" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+                    placeholder="Scan label satu per satu"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();smScan(this);}"
+                    class="bg-transparent border-0 outline-none flex-1 min-w-0 text-sm font-mono tracking-wider" aria-label="Scan barcode">
+            </div>
+            <p id="sm-status" class="text-[11px] text-white/35 min-h-[16px]"></p>
+        </div>
+        <div id="sm-list" class="px-5 py-2 overflow-y-auto flex-1 min-h-[120px] space-y-2"></div>
+        <div class="px-5 pt-2 pb-4 space-y-3 border-t border-darkborder">
+            <input id="sm-note" type="text" maxlength="300" placeholder="Catatan, mis. kembali dari event Bali" class="!py-2.5 w-full text-sm mt-3">
+            <div class="flex items-center gap-3 flex-wrap">
+                <span id="sm-total" class="text-xs text-white/50 flex-1 min-w-[120px]">Belum ada barang</span>
+                <button onclick="closeScanMasuk()" class="px-4 py-2.5 rounded-xl border border-white/10 text-sm text-white/60 hover:bg-white/5">Batal</button>
+                <button id="sm-submit" onclick="submitScanMasuk()" disabled class="px-4 py-2.5 rounded-xl bg-green-600 hover:bg-green-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-bold flex items-center gap-2">
+                    <i class="fa-solid fa-box-archive"></i> Simpan ke stok
+                </button>
+            </div>
         </div>
     </div>
 </div>
@@ -5872,7 +5936,48 @@ function setInvView(mode) {
 // stok yang berubah di sini. Harga sengaja TIDAK dicetak di label: harga dan
 // diskon bisa berubah, stiker di hangtag tidak.
 let invLblRows = [];
-const invLblQty = new Map();   // kode → jumlah label yang akan dicetak
+// kode → jumlah label yang akan dicetak. Ini "antrian cetak": disimpan di
+// browser supaya tidak hilang saat halaman dimuat ulang (mis. terima stok
+// pagi, cetak sore). Kode tidak pernah berganti, jadi aman disimpan.
+const invLblQty = new Map();
+try {
+    const simpan = JSON.parse(localStorage.getItem('ws_lbl_antrian') || '[]');
+    if (Array.isArray(simpan)) simpan.forEach(([k, q]) => { if (/^2\d{7}$/.test(k) && q > 0) invLblQty.set(k, Math.min(999, q | 0)); });
+} catch (e) {}
+function invLblSimpanAntrian() {
+    try { localStorage.setItem('ws_lbl_antrian', JSON.stringify([...invLblQty])); } catch (e) {}
+    invLblBadge();
+}
+// Angka kecil di tombol Barcode = label yang menunggu dicetak.
+function invLblBadge() {
+    const btn = document.getElementById('inv-view-label');
+    if (!btn) return;
+    let total = 0; for (const q of invLblQty.values()) total += q;
+    let b = document.getElementById('inv-lbl-badge');
+    if (!total) { b?.remove(); return; }
+    if (!b) {
+        b = document.createElement('span');
+        b.id = 'inv-lbl-badge';
+        b.className = 'ml-1 px-1.5 rounded-full bg-indigo-500 text-white text-[10px] font-bold';
+        b.title = 'Label menunggu dicetak';
+        btn.appendChild(b);
+    }
+    b.textContent = total > 999 ? '999+' : total;
+}
+document.addEventListener('DOMContentLoaded', invLblBadge);
+
+// Tambah label ke antrian dari luar layar Barcode (dipakai form Terima Stok).
+// Kode varian diambil dari server; varian yang baru dibuat langsung dapat kode.
+async function invLblAntri(product_id, size, color, variant_type, qty) {
+    const cari = () => invLblRows.find(r => String(r.product_id) === String(product_id) && r.size === size
+        && r.color === color && String(r.variant_type || 'null') === String(variant_type || 'null'));
+    let r = cari();
+    if (!r) { invLblRows = await apiFetch('/api/inventory/barcodes') || []; r = cari(); }
+    if (!r || !r.barcode) throw new Error('kode barcode varian ini tidak ditemukan');
+    invLblQty.set(r.barcode, Math.min(999, (invLblQty.get(r.barcode) || 0) + qty));
+    invLblSimpanAntrian();
+    return r.barcode;
+}
 const INV_LBL_UKURAN = {
     // modul = lebar garis tertipis (mm), lihat invLblSvg. 8 angka = 99 modul
     // termasuk ruang kosong → 37,1 mm (40 & 50 mm) dan 24,8 mm (33 mm).
@@ -5897,6 +6002,11 @@ async function invLblLoad() {
     body.innerHTML = '<p class="text-sm text-white/40 py-10 text-center"><i class="fa-solid fa-spinner spin"></i> Menyiapkan kode barcode...</p>';
     try {
         invLblRows = await apiFetch('/api/inventory/barcodes') || [];
+        // Buang antrian untuk varian yang sudah dicabut (tidak bisa dicetak lagi).
+        const ada = new Set(invLblRows.map(r => r.barcode));
+        let berubah = false;
+        for (const k of [...invLblQty.keys()]) if (!ada.has(k)) { invLblQty.delete(k); berubah = true; }
+        if (berubah) invLblSimpanAntrian();
         renderInventory();   // isi angka ringkasan di atas, lalu diteruskan ke invLblRender
     } catch (e) {
         body.innerHTML = `<p class="text-sm text-red-400/80 py-10 text-center">Gagal memuat: ${esc(e.message)}</p>`;
@@ -5983,6 +6093,7 @@ function invLblSel(r) {
 function invLblSetQty(code, val) {
     const n = Math.max(0, Math.min(999, parseInt(val, 10) || 0));
     if (n) invLblQty.set(code, n); else invLblQty.delete(code);
+    invLblSimpanAntrian();
     const box = document.querySelector(`[data-lbl-sel="${code}"]`);
     if (box) {
         box.classList.toggle('border-indigo-400/50', n > 0); box.classList.toggle('bg-indigo-500/10', n > 0);
@@ -5999,9 +6110,10 @@ function invLblIsiStok(pid) {
         const s = Math.max(0, Math.min(999, parseInt(r.stock) || 0));
         if (s) invLblQty.set(r.barcode, s); else invLblQty.delete(r.barcode);
     }
+    invLblSimpanAntrian();
     invLblRender();
 }
-function invLblKosongkan() { invLblQty.clear(); invLblRender(); }
+function invLblKosongkan() { invLblQty.clear(); invLblSimpanAntrian(); invLblRender(); }
 
 // Pilihan label TETAP tersimpan saat pencarian/kategori diganti (seperti
 // keranjang), jadi bisa memilih dari beberapa produk lalu cetak sekali.
@@ -6147,7 +6259,16 @@ async function invLblCetak() {
         const d = fr.contentDocument;
         d.open(); d.write(html); d.close();
         const hapus = () => setTimeout(() => fr.remove(), 1000);
-        fr.contentWindow.addEventListener('afterprint', hapus);
+        // Antrian sengaja TIDAK dikosongkan otomatis: kalau printer macet,
+        // pilihan hilang. Setelah dialog cetak tertutup, tanya dulu.
+        fr.contentWindow.addEventListener('afterprint', () => {
+            hapus();
+            setTimeout(() => {
+                const tanya = 'Label sudah keluar dengan benar?' + '\n\n' + 'OK = kosongkan antrian label.' + '\n'
+                    + 'Batal = simpan antrian (mis. printer macet, mau cetak ulang).';
+                if (invLblQty.size && confirm(tanya)) invLblKosongkan();
+            }, 300);
+        });
         setTimeout(hapus, 120000);   // cadangan kalau afterprint tidak terpanggil
         setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); }, 250);
     } catch (e) {
@@ -7225,6 +7346,7 @@ function openReceiveStock(product_id, size, color, variant_type, productName, cu
     document.getElementById('rsm-variant-type').value = variant_type;
     document.getElementById('rsm-qty').value          = 1;
     document.getElementById('rsm-note').value         = '';
+    document.getElementById('rsm-lbl').checked        = true;
     document.getElementById('rsm-product-name').textContent = productName;
     const cm = resolveColor(color);
     document.getElementById('rsm-color-dot').style.background = cm.hex;
@@ -7268,6 +7390,9 @@ function rsmUpdateCondition() {
     if (dotNormal) dotNormal.classList.toggle('hidden', isReject);
     if (dotReject) dotReject.classList.toggle('hidden', !isReject);
     if (rejectNote) rejectNote.classList.toggle('hidden', !isReject);
+    // Stok reject tidak dijual, jadi tidak ditawari label.
+    document.getElementById('rsm-lbl-wrap')?.classList.toggle('hidden', isReject);
+    const lblN = document.getElementById('rsm-lbl-n'); if (lblN) lblN.textContent = qty || 0;
 
     const base = isReject ? _rsmCurrentReject : _rsmCurrentStock;
     const after = base + qty;
@@ -7308,6 +7433,12 @@ async function submitReceiveStock() {
         let msg = `Stok ${label} ditambah +${quantity} → total ${finalStock} ✅`;
         if (res.fulfilled_pos && res.fulfilled_pos.length)
             msg += ` · ${res.fulfilled_pos.length} Pre-Order terpenuhi (siap dikirim): ${res.fulfilled_pos.join(', ')}`;
+        if (stock_type !== 'reject' && document.getElementById('rsm-lbl')?.checked) {
+            // Stok SUDAH tersimpan. Gagal di sini tidak boleh terlihat seperti
+            // gagal menyimpan stok (admin bisa menyimpan ulang → stok dobel).
+            try { await invLblAntri(product_id, size, color, variant_type, quantity); msg += ` · ${quantity} label masuk antrian cetak`; }
+            catch (e) { msg += ` · label belum masuk antrian (${e.message}), pilih manual di menu Barcode`; }
+        }
         toast(msg);
         closeReceiveStock();
         await loadInventory();
@@ -7315,6 +7446,151 @@ async function submitReceiveStock() {
         toast('Gagal: ' + e.message, true);
     } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Simpan'; }
+    }
+}
+
+// ── Scan Barang Masuk (barang SUDAH berlabel) ─────────────────────────────────
+// Tiap scan = +1 pcs pada variannya. Kode dibaca server dulu (aturan tolak sama
+// dengan Kasir), jadi kode asing / produk nonaktif langsung ketahuan saat di-scan,
+// bukan saat menyimpan. Simpan = satu transaksi untuk semua baris.
+const smBaris = new Map();   // kode → { info, qty, error }
+let smAntre = Promise.resolve();
+
+function openScanMasuk() {
+    smBaris.clear();
+    document.getElementById('sm-note').value = '';
+    smStatus('', 'info');
+    smRender();
+    const m = document.getElementById('scan-masuk-modal');
+    m.classList.remove('hidden'); m.classList.add('flex');
+    setTimeout(() => document.getElementById('sm-scan')?.focus(), 50);
+}
+
+function closeScanMasuk(paksa) {
+    if (!paksa && smBaris.size && !confirm('Daftar scan belum disimpan. Tutup dan buang daftar ini?')) return;
+    smBaris.clear();
+    const m = document.getElementById('scan-masuk-modal');
+    m.classList.add('hidden'); m.classList.remove('flex');
+}
+
+function smStatus(html, jenis) {
+    const el = document.getElementById('sm-status');
+    el.className = 'text-[11px] min-h-[16px] ' + ({ ok: 'text-emerald-300', err: 'text-red-300', info: 'text-white/40' }[jenis] || 'text-white/40');
+    el.innerHTML = html;
+}
+
+function smScan(inp) {
+    const code = (inp.value || '').trim();
+    inp.value = '';
+    if (!code) return;
+    smAntre = smAntre.then(() => smProses(code)).catch(e => console.warn('[scan masuk]', e));
+}
+
+async function smProses(code) {
+    if (smBaris.has(code)) {
+        const b = smBaris.get(code);
+        b.qty = Math.min(999, b.qty + 1);
+        smRender(code);
+        kasirBunyi(true);
+        smStatus(`<i class="fa-solid fa-circle-check"></i> ${esc(b.info.product_name)} ${esc(b.info.size)}: ${b.qty} pcs`, 'ok');
+        return;
+    }
+    try {
+        const info = await apiFetch('/api/inventory/barcode/' + encodeURIComponent(code));
+        if (!info) return;   // sesi habis, apiFetch sudah mengarahkan ke login
+        if (smBaris.has(info.code)) { smBaris.get(info.code).qty++; }
+        else smBaris.set(info.code, { info, qty: 1 });
+        smRender(info.code);
+        kasirBunyi(true);
+        smStatus(`<i class="fa-solid fa-circle-check"></i> ${esc(info.product_name)} ${esc(info.size)}: ${smBaris.get(info.code).qty} pcs`, 'ok');
+    } catch (e) {
+        kasirBunyi(false);
+        smStatus(`<i class="fa-solid fa-circle-xmark"></i> <span class="font-mono">${esc(code)}</span>: ${esc(e.message)}`, 'err');
+    }
+}
+
+function smSetQty(code, val) {
+    const b = smBaris.get(code);
+    if (!b) return;
+    b.qty = Math.max(0, Math.min(999, parseInt(val, 10) || 0));
+    smHitung();
+}
+
+function smHapus(code) { smBaris.delete(code); smRender(); document.getElementById('sm-scan')?.focus(); }
+
+function smRender(sorot) {
+    const list = document.getElementById('sm-list');
+    if (!smBaris.size) {
+        list.innerHTML = '<div class="text-center py-8 text-white/25 text-sm"><i class="fa-solid fa-barcode text-2xl mb-2 block"></i>Scan label pada baju yang masuk.</div>';
+        smHitung();
+        return;
+    }
+    // Yang terakhir di-scan di paling atas, supaya terlihat tanpa menggulir.
+    list.innerHTML = [...smBaris.entries()].reverse().map(([code, b]) => {
+        const i = b.info, c = resolveColor(i.color), vt = invVtypeLabel(i.variant_type);
+        return `<div data-sm="${esc(code)}" class="flex items-center gap-3 rounded-xl border ${b.error ? 'border-red-400/40 bg-red-500/10' : 'border-white/10 bg-white/[0.03]'} px-3 py-2">
+            <span class="w-3 h-3 rounded-full border border-white/20 shrink-0" style="background:${esc(c.hex || '#888')}"></span>
+            <div class="min-w-0 flex-1">
+                <div class="text-sm font-semibold truncate">${esc(i.product_name)} <span class="text-white/40 font-normal">ukuran</span> ${esc(i.size)}</div>
+                <div class="text-[11px] text-white/45 truncate">${esc(c.label)}${vt ? ' · ' + esc(vt) : ''} · stok sekarang ${parseInt(i.stock) || 0}</div>
+                ${b.error ? `<div class="text-[11px] text-red-300 mt-0.5">${esc(b.error)}</div>` : ''}
+            </div>
+            <input type="number" min="0" max="999" value="${b.qty}" oninput="smSetQty('${esc(code)}', this.value)" aria-label="Jumlah ${esc(i.product_name)} ${esc(i.size)}" class="!py-1 !px-2 !w-16 text-center !text-sm shrink-0">
+            <button onclick="smHapus('${esc(code)}')" class="text-white/35 hover:text-red-400 px-1 shrink-0" aria-label="Hapus baris"><i class="fa-solid fa-xmark"></i></button>
+        </div>`;
+    }).join('');
+    if (sorot) {
+        const el = list.querySelector(`[data-sm="${sorot}"]`);
+        if (el) { el.style.boxShadow = '0 0 0 2px rgba(52,211,153,.6)'; setTimeout(() => { el.style.boxShadow = ''; }, 700); }
+    }
+    smHitung();
+}
+
+function smHitung() {
+    let pcs = 0, varian = 0;
+    for (const b of smBaris.values()) if (b.qty > 0) { pcs += b.qty; varian++; }
+    document.getElementById('sm-total').textContent = pcs ? `${fmt(pcs)} pcs dari ${varian} varian` : 'Belum ada barang';
+    document.getElementById('sm-submit').disabled = !pcs;
+}
+
+// Tidak lewat apiFetch: saat ditolak, server mengirim daftar kode yang gagal
+// (body.gagal) dan daftar itu dipakai menandai baris merah.
+async function submitScanMasuk() {
+    const lines = [...smBaris.entries()].filter(([, b]) => b.qty > 0).map(([code, b]) => ({ code, quantity: b.qty }));
+    if (!lines.length) return;
+    const pcs = lines.reduce((s, l) => s + l.quantity, 0);
+    if (!confirm(`Tambahkan ${pcs} pcs dari ${lines.length} varian ke stok?`)) return;
+    const btn = document.getElementById('sm-submit');
+    btn.disabled = true;
+    let tersimpan = false;
+    try {
+        const token = localStorage.getItem('ws_admin_token');
+        const res = await fetch(API + '/api/inventory/receive-scan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': 'Bearer ' + token } : {}) },
+            body: JSON.stringify({ lines, note: document.getElementById('sm-note').value.trim() }),
+        });
+        if (res.status === 401) { doLogout(); return; }
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            // Tidak ada stok yang berubah. Tandai baris yang bermasalah.
+            for (const b of smBaris.values()) b.error = null;
+            (body.gagal || []).forEach(g => { const b = smBaris.get(g.code); if (b) b.error = g.error; });
+            smRender();
+            smStatus(`<i class="fa-solid fa-circle-xmark"></i> ${esc(body.error || 'Gagal menyimpan')}${(body.gagal || []).length ? ' Hapus baris merah lalu simpan lagi.' : ''}`, 'err');
+            return;
+        }
+        tersimpan = true;
+        let msg = `${body.message} ✅`;
+        if ((body.fulfilled_pos || []).length) msg += ` · ${body.fulfilled_pos.length} Pre-Order terpenuhi (siap dikirim): ${body.fulfilled_pos.join(', ')}`;
+        closeScanMasuk(true);
+        toast(msg);
+        await loadInventory();
+    } catch (e) {
+        // Jaringan putus: server MUNGKIN sudah menyimpan. Jangan dorong simpan ulang.
+        if (!tersimpan) smStatus(`<i class="fa-solid fa-circle-xmark"></i> ${esc(e.message)}. Sebelum menyimpan ulang, cek Riwayat stok: bisa jadi sudah tersimpan.`, 'err');
+    } finally {
+        if (!tersimpan) smHitung();
     }
 }
 
@@ -15670,6 +15946,164 @@ document.addEventListener('DOMContentLoaded', () => {
         window.__bulkResetHooked = true;
     }
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SCAN BARCODE DI KASIR (sistem scan, Tahap 2)
+// Scan HANYA mengisi baris form Single Line, persis seperti admin memilih
+// kategori → produk → warna → variant → ukuran dengan tangan. Tidak ada jalur
+// pesanan kedua: harga (waResolveUnitPrice + diskon produk), diskon, bordir,
+// PO, dan cek stok tetap kode yang sama. Stok tetap dipotong saat pembayaran
+// dikonfirmasi (invariant paid ⇒ potong stok), bukan saat scan.
+// Scan berturut-turut diantre: baris diisi satu per satu supaya dua scan cepat
+// tidak saling menimpa saat inventori produk sedang dimuat.
+// ═══════════════════════════════════════════════════════════════════════════
+let kasirScanAntre = Promise.resolve();
+
+function kasirScanMasuk(inp) {
+    const code = (inp.value || '').trim();
+    inp.value = '';
+    if (!code) return;
+    kasirScanAntre = kasirScanAntre.then(() => kasirScanProses(code)).catch(e => console.warn('[scan]', e));
+}
+
+function kasirScanStatus(html, jenis) {
+    const el = document.getElementById('kasir-scan-status');
+    if (!el) return;
+    const warna = { ok: 'text-emerald-300', warn: 'text-amber-300', err: 'text-red-300', info: 'text-white/45' }[jenis] || 'text-white/45';
+    el.className = `text-[11px] mt-1.5 ${warna}`;
+    el.innerHTML = html;
+}
+
+// Bunyi pendek supaya kasir tahu hasil scan tanpa melihat layar.
+function kasirBunyi(ok) {
+    try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = kasirBunyi._ctx || (kasirBunyi._ctx = new Ctx());
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = ok ? 1320 : 220;
+        o.type = ok ? 'sine' : 'square';
+        g.gain.value = 0.06;
+        o.connect(g); g.connect(ctx.destination);
+        o.start(); o.stop(ctx.currentTime + (ok ? 0.08 : 0.3));
+    } catch (e) {}
+}
+
+function kasirScanSorot(idx) {
+    const el = document.getElementById(`wa-item-${idx}`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    el.style.transition = 'box-shadow .2s';
+    el.style.boxShadow = '0 0 0 2px rgba(52,211,153,.7)';
+    setTimeout(() => { el.style.boxShadow = ''; }, 900);
+}
+
+const kasirIdxDari = el => parseInt(el.id.replace('wa-item-', ''), 10);
+const kasirVal = (k, idx) => document.getElementById(`wa-${k}-${idx}`)?.value ?? '';
+
+// Baris "polos" dengan varian yang sama: tanpa bordir, bukan bonus, tanpa
+// harga khusus / diskon baris. Hanya baris seperti ini yang jumlahnya boleh
+// ditambah; selain itu scan membuat baris baru supaya pengaturan khusus satu
+// baris tidak diam-diam ikut berlaku ke baju lain.
+function kasirCariBarisSama(d) {
+    for (const el of document.querySelectorAll('#wa-items-container > [id^="wa-item-"]')) {
+        const idx = kasirIdxDari(el);
+        if (String(kasirVal('prod', idx)) !== String(d.product_id)) continue;
+        if (kasirVal('color', idx) !== d.color || kasirVal('size', idx) !== d.size) continue;
+        if ((kasirVal('variant', idx) || 'null') !== (d.variant_type || 'null')) continue;
+        if (kasirVal('bordir-nama', idx) === 'true' || kasirVal('bordir-logo', idx) === 'true') continue;
+        if (kasirVal('bonus', idx) === 'true' || kasirVal('harga-khusus', idx) || kasirVal('item-disc', idx)) continue;
+        return idx;
+    }
+    return null;
+}
+
+function kasirCariBarisKosong() {
+    for (const el of document.querySelectorAll('#wa-items-container > [id^="wa-item-"]')) {
+        const idx = kasirIdxDari(el);
+        if (!kasirVal('prod', idx) && !kasirVal('prodcat', idx)) return idx;
+    }
+    return null;
+}
+
+function kasirPilih(id, nilai, apa) {
+    const sel = document.getElementById(id);
+    if (!sel || ![...sel.options].some(o => o.value === nilai)) throw new Error(`${apa} "${nilai}" tidak ada di pilihan Kasir. Muat ulang halaman lalu coba lagi.`);
+    sel.value = nilai;
+}
+
+async function kasirScanProses(code) {
+    kasirScanStatus(`<i class="fa-solid fa-spinner spin"></i> Membaca ${esc(code)}...`, 'info');
+    let d;
+    try {
+        d = await apiFetch('/api/inventory/barcode/' + encodeURIComponent(code));
+        if (!d) return;   // sesi habis, apiFetch sudah mengarahkan ke login
+    } catch (e) {
+        kasirBunyi(false);
+        kasirScanStatus(`<i class="fa-solid fa-circle-xmark"></i> <span class="font-mono">${esc(code)}</span>: ${esc(e.message)}`, 'err');
+        return;
+    }
+    const vt = (d.variant_type && d.variant_type !== 'null') ? d.variant_type : 'null';
+    const nama = `${esc(d.product_name)} · ${esc(resolveColor(d.color).label)}${vt !== 'null' ? ' · ' + esc(invVtypeLabel(vt)) : ''} · ${esc(d.size)}`;
+
+    // 1) Varian sama sudah ada di baris polos → jumlah +1.
+    const sama = kasirCariBarisSama({ ...d, variant_type: vt });
+    if (sama != null) {
+        const q = document.getElementById(`wa-qty-${sama}`);
+        q.value = (parseInt(q.value, 10) || 0) + 1;
+        waOnQtyInput(sama);
+        kasirScanSelesai(sama, nama, parseInt(q.value, 10));
+        return;
+    }
+
+    // 2) Isi baris kosong, atau buat baris baru.
+    let idx = kasirCariBarisKosong();
+    const baru = idx == null;
+    if (baru) { waAddItem(); idx = waItemCount; }
+    try {
+        if (!waProducts.some(p => String(p.id) === String(d.product_id)))
+            throw new Error('Produk ini belum ada di daftar Kasir. Muat ulang halaman lalu coba lagi.');
+        const catEl = document.getElementById(`wa-prodcat-${idx}`);
+        const cat = [...catEl.options].some(o => o.value === d.category) ? d.category : '__all__';
+        catEl.value = cat;
+        document.getElementById(`wa-prod-${idx}`).innerHTML = waProductOptionsHTML(cat);
+        kasirPilih(`wa-prod-${idx}`, String(d.product_id), 'Produk');
+        await waOnProductChange(idx);
+        kasirPilih(`wa-color-${idx}`, d.color, 'Warna');
+        waOnColorChange(idx);
+        kasirPilih(`wa-variant-${idx}`, vt, 'Variant');
+        waOnVariantChange(idx);
+        kasirPilih(`wa-size-${idx}`, d.size, 'Ukuran');
+        waOnSizeChange(idx);
+    } catch (e) {
+        // Jangan tinggalkan baris setengah terisi.
+        if (baru) waRemoveItem(idx);
+        else { const c = document.getElementById(`wa-prodcat-${idx}`); if (c) { c.value = ''; waOnProdCatChange(idx); } }
+        kasirBunyi(false);
+        kasirScanStatus(`<i class="fa-solid fa-circle-xmark"></i> ${nama}: ${esc(e.message)}`, 'err');
+        return;
+    }
+    kasirScanSelesai(idx, nama, 1);
+}
+
+// Baju sudah di tangan kasir, jadi "stok kurang" di sini hampir selalu berarti
+// stok di sistem belum tercatat atau labelnya salah tempel. Tetap diizinkan
+// (jadi PO seperti input manual), tapi diberi bunyi & pesan peringatan.
+function kasirScanSelesai(idx, nama, qty) {
+    kasirScanSorot(idx);
+    const nomor = [...document.querySelectorAll('#wa-items-container > [id^="wa-item-"]')].findIndex(el => kasirIdxDari(el) === idx) + 1;
+    const row = (waInventoryCache[idx] || []).find(i => i.color === kasirVal('color', idx)
+        && String(i.variant_type) === kasirVal('variant', idx) && i.size === kasirVal('size', idx));
+    const tersedia = row ? Number(row.stock) : 0;
+    if (qty > tersedia) {
+        kasirBunyi(false);
+        kasirScanStatus(`<i class="fa-solid fa-triangle-exclamation"></i> ${nama} → item ${nomor}, jumlah ${qty}. Stok tersedia ${tersedia}: kelebihannya jadi Pre-Order kalau diteruskan. Cek dulu, label di baju mungkin salah tempel.`, 'warn');
+    } else {
+        kasirBunyi(true);
+        kasirScanStatus(`<i class="fa-solid fa-circle-check"></i> ${nama} → item ${nomor}, jumlah ${qty}`, 'ok');
+    }
+    document.getElementById('kasir-scan')?.focus();
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // KASIR CART — Tampung item sebelum final submit

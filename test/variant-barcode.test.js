@@ -28,6 +28,17 @@ const PORT = 4748;
 const BASE = `http://localhost:${PORT}`;
 const TOKEN = jwt.sign({ id: 1, username: 'harness', role: 'admin' }, 'harness_secret', { expiresIn: '1h' });
 
+async function post(path, body) {
+    const res = await fetch(BASE + path, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json', 'connection': 'close' },
+        body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    let b; try { b = JSON.parse(text); } catch { b = text; }
+    return { status: res.status, body: b };
+}
+
 async function get(path) {
     const res = await fetch(BASE + path, {
         headers: { 'Authorization': 'Bearer ' + TOKEN, 'connection': 'close' },
@@ -129,6 +140,39 @@ async function run() {
 
     group('6. Membaca tidak mengubah stok');
     check('stock_movements tetap kosong', Number(one(`SELECT COUNT(*)::int AS n FROM stock_movements`).n) === 0);
+
+    group('7. Barang masuk lewat scan (receive-scan)');
+    const stokM = () => Number(one(`SELECT stock FROM inventory WHERE product_id=1 AND size='M' AND color='light-grey' AND variant_type='pendek'`).stock);
+    const stokClk = () => Number(one(`SELECT stock FROM inventory WHERE product_id=2`).stock);
+    const kodeClk = kodeDari(daftar1, 2, 'One Size', 'merah', 'null');
+
+    r = await post('/api/inventory/receive-scan', { lines: [
+        { code: kodeM, quantity: 2 }, { code: kodeClk, quantity: 1 }, { code: '29999999', quantity: 1 } ] });
+    check('satu kode asing → 400 dan daftar kode gagal', r.status === 400 && Array.isArray(r.body.gagal)
+        && r.body.gagal.length === 1 && r.body.gagal[0].code === '29999999', JSON.stringify(r.body));
+    check('SEMUA-ATAU-TIDAK: stok varian lain tidak ikut berubah', stokM() === 5 && stokClk() === 12, `${stokM()} / ${stokClk()}`);
+    check('tidak ada riwayat stok tercatat', Number(one(`SELECT COUNT(*)::int AS n FROM stock_movements`).n) === 0);
+
+    r = await post('/api/inventory/receive-scan', { lines: [{ code: kodeOld, quantity: 1 }] });
+    check('produk nonaktif ditolak', r.status === 400 && /nonaktif/.test(JSON.stringify(r.body)), JSON.stringify(r.body));
+
+    r = await post('/api/inventory/receive-scan', { lines: [{ code: kodeM, quantity: 0 }] });
+    check('jumlah 0 ditolak', r.status === 400, r.status);
+
+    r = await post('/api/inventory/receive-scan', { lines: [
+        { code: kodeM, quantity: 2 }, { code: ' ' + kodeM + ' ', quantity: 1 }, { code: kodeClk, quantity: 4 } ],
+        note: 'Kembali dari event Bali' });
+    check('berhasil → 200, 7 pcs dari 2 varian', r.status === 200 && r.body.total_pcs === 7 && r.body.lines.length === 2, JSON.stringify(r.body));
+    check('kode sama digabung: stok M 5 → 8', stokM() === 8, stokM());
+    check('varian tanpa lengan (null): stok 12 → 16', stokClk() === 16, stokClk());
+    const mov = many(`SELECT movement_type, quantity_change, quantity_before, quantity_after, note FROM stock_movements ORDER BY id`);
+    check('riwayat: 2 baris "receive" dengan catatan', mov.length === 2 && mov.every(m => m.movement_type === 'receive' && m.note === 'Kembali dari event Bali'),
+        JSON.stringify(mov));
+    check('riwayat M: +3 dari 5 ke 8', mov.some(m => Number(m.quantity_change) === 3 && Number(m.quantity_before) === 5 && Number(m.quantity_after) === 8),
+        JSON.stringify(mov));
+
+    r = await post('/api/inventory/receive-scan', { lines: [] });
+    check('daftar kosong → 400', r.status === 400, r.status);
 
     finish();
 }
