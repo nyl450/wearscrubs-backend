@@ -8429,17 +8429,32 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         if (!Number.isInteger(toQty) || toQty < 1 || toQty > 999)
             return res.status(400).json({ error: 'Jumlah (qty) harus angka 1 sampai 999' });
 
-        const same = toProductId === item.product_id
-            && toColor === String(item.color || '').trim()
-            && toVariant === String(item.variant_type || 'null').trim()
-            && toSize === String(item.size || '').trim()
-            && toQty === oldQty;
-        if (same) return res.status(400).json({ error: 'Tidak ada yang berubah' });
+        // Harga khusus (admin-only, aturan sama dengan Kasir & Tambah Item):
+        // menimpa harga katalog untuk kesepakatan tertentu; bordir tetap ditambahkan
+        // di atasnya. Kosong = pakai harga katalog. Staf non-admin DITOLAK tegas,
+        // bukan diabaikan diam-diam, supaya tidak mengira harganya sudah tersimpan.
+        const rawKhusus = bodyStr('custom_price');
+        let hargaKhusus = null;
+        if (rawKhusus !== null) {
+            if (req.user?.role !== 'admin')
+                return res.status(403).json({ error: 'Harga khusus hanya bisa diisi admin.' });
+            if (item.is_bonus)
+                return res.status(400).json({ error: 'Item bonus selalu Rp 0, harga khusus tidak berlaku.' });
+            const n = Number(rawKhusus);
+            if (!Number.isInteger(n) || n <= 0 || n > 100000000)
+                return res.status(400).json({ error: 'Harga khusus harus angka bulat lebih dari 0.' });
+            hargaKhusus = n;
+        }
 
         const product = toProductId === item.product_id
             ? oldProduct
             : await dbGet('SELECT * FROM products WHERE id = $1 AND is_active = TRUE', [toProductId]);
         if (!product) return res.status(400).json({ error: 'Produk baru tidak ditemukan atau sudah dihapus dari katalog' });
+        const variantSama = toProductId === item.product_id
+            && toColor === String(item.color || '').trim()
+            && toVariant === String(item.variant_type || 'null').trim()
+            && toSize === String(item.size || '').trim()
+            && toQty === oldQty;
 
         // Bordir cuma bisa di kategori BORDIR_CATS (aturan yang sama dipakai Kasir).
         // Kalau baris ini punya bordir lalu dipindah ke celana/aksesoris, harga
@@ -8468,7 +8483,12 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         const catalogPrice = (await hargaKatalogAktif(product, toVariant, toColor)).harga;
         const namaPrice = item.bordir_nama ? Number(item.bordir_nama_price ?? 20000) : 0;
         const logoPrice = item.bordir_logo ? Number(item.bordir_logo_price ?? 30000) : 0;
-        const newPrice = item.is_bonus ? 0 : (catalogPrice + namaPrice + logoPrice);
+        const newPrice = item.is_bonus ? 0 : ((hargaKhusus !== null ? hargaKhusus : catalogPrice) + namaPrice + logoPrice);
+        // Varian sama TAPI harga beda tetap dianggap perubahan: itulah cara
+        // membetulkan harga lama (harga katalog sudah berubah sejak pesanan dibuat)
+        // atau memasang/mencabut harga khusus tanpa mengganti barangnya.
+        if (variantSama && newPrice === Number(item.price || 0))
+            return res.status(400).json({ error: 'Tidak ada yang berubah' });
 
         // ── COGS snapshot ikut pindah ke produk baru ──────────────────────────────
         // Kalau tidak, laporan margin memakai cost produk LAMA untuk barang yang dijual.
@@ -8563,6 +8583,8 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         if (toVariant !== String(item.variant_type || 'null').trim()) changes.push(`variant ${item.variant_type} → ${toVariant}`);
         if (toSize !== String(item.size || '').trim()) changes.push(`size ${item.size} → ${toSize}`);
         if (toQty !== oldQty) changes.push(`qty ${oldQty} → ${toQty}`);
+        if (newPrice !== Number(item.price || 0))
+            changes.push(`harga Rp ${Number(item.price || 0)} → Rp ${newPrice}${hargaKhusus !== null ? ' (harga khusus)' : ''}`);
 
         await withTransaction(async (client) => {
             await client.query(
@@ -8626,6 +8648,112 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
             bordir_note: (embSlots > 0 && toQty !== embSlots)
                 ? `Item ini punya ${embSlots} entry bordir untuk ${toQty} pcs — cek lagi di bagian bordir kalau tidak sesuai.`
                 : null
+        });
+    } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
+});
+
+// DELETE /api/orders/:id/items/:itemId — HAPUS satu baris dari pesanan.
+//
+// Latar (James, 1 Des 2026, order Fara Affan): client membatalkan satu baju
+// dari pesanannya. Sebelumnya satu-satunya jalan adalah membatalkan seluruh
+// pesanan dan membuat ulang, ikut menghapus riwayat & pesan WA yang sudah dikirim.
+//
+// HANYA untuk pesanan yang BELUM dibayar (aturan sama dengan Ubah/Tambah Item):
+// stok belum dipotong, jadi menghapus baris cukup melepas tahanannya. Sesudah
+// dibayar, mengurangi barang = refund, yang punya alurnya sendiri.
+// Baris terakhir TIDAK bisa dihapus: pesanan tanpa isi = batalkan pesanan.
+app.delete('/api/orders/:id/items/:itemId', requireMenu('orders', 'edit'), async (req, res) => {
+    try {
+        const order = await dbGet('SELECT * FROM orders WHERE id = $1', [req.params.id]);
+        if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
+        if (['packed', 'shipped', 'done', 'cancelled'].includes(order.order_status))
+            return res.status(400).json({ error: 'Pesanan sudah dikemas/dikirim/selesai/batal, item tidak bisa dihapus lagi.' });
+        if (order.payment_status === 'paid')
+            return res.status(400).json({ error: 'Pesanan sudah dibayar. Mengurangi barang sesudah bayar = refund, pakai menu Refund.' });
+        if (order.order_source === 'test_size')
+            return res.status(400).json({ error: 'Temporary Order punya alur sendiri (stok sudah keluar saat barang dikirim), item tidak bisa dihapus di sini.' });
+
+        const item = await dbGet(
+            `SELECT oi.*, COALESCE(p.name, oi.custom_product_name) AS product_name
+               FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
+              WHERE oi.id = $1 AND oi.order_id = $2`, [req.params.itemId, order.id]);
+        if (!item) return res.status(404).json({ error: 'Item tidak ditemukan di pesanan ini' });
+
+        const allItems = await dbAll(
+            `SELECT oi.id, oi.price, oi.quantity, oi.color, oi.size, oi.bordir_nama, oi.bordir_logo,
+                    COALESCE(p.name, oi.custom_product_name) AS product_name
+               FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
+              WHERE oi.order_id = $1`, [order.id]);
+        if (allItems.length <= 1)
+            return res.status(400).json({ error: 'Ini satu-satunya item di pesanan. Kalau memang tidak jadi, batalkan pesanannya.' });
+
+        // ── Bordir milik baris ini ikut dibuang ───────────────────────────────
+        // Entry bordir terikat ke baris lewat `item_label`. Kalau tidak ikut
+        // dibuang, invoice & Format Order tetap menyuruh produksi membordir
+        // baju yang sudah tidak dipesan.
+        const labelOf = (name, color, size) => `${name} (${color}, ${size})`;
+        const myLabel = labelOf(item.product_name, item.color, item.size);
+        let embArr = safeJSON(order.embroidery_details, []);
+        if (!Array.isArray(embArr)) embArr = [];
+        const myEntries = embArr.filter(e => String(e.item_label || '') === myLabel);
+        if (myEntries.length > 0
+            && allItems.some(r => r.id !== item.id && labelOf(r.product_name, r.color, r.size) === myLabel))
+            return res.status(409).json({ error: 'Ada item lain dengan nama + warna + size persis sama, sistem tidak bisa memastikan bordir mana milik item ini. Rapikan bordirnya dulu lewat tombol edit bordir.' });
+        const embBaru = embArr.filter(e => String(e.item_label || '') !== myLabel);
+        // Penanda bordir pesanan ikut sisa barisnya (pola sama dengan Split Order):
+        // kalau baris berbordir terakhir dihapus, gerbang review bordir tidak boleh
+        // terus menahan pesanan yang sudah tidak punya bordir.
+        const sisaBaris = allItems.filter(r => r.id !== item.id);
+        const sisaNama = sisaBaris.some(r => r.bordir_nama);
+        const sisaLogo = sisaBaris.some(r => r.bordir_logo);
+
+        // ── Total dihitung ulang (aturan diskon sama dengan Ubah Item) ─────────
+        const oldProductTotal = allItems.reduce((s, r) => s + Number(r.price || 0) * Number(r.quantity || 0), 0);
+        const newProductTotal = allItems.reduce((s, r) => r.id === item.id ? s
+            : s + Number(r.price || 0) * Number(r.quantity || 0), 0);
+        const pct = Number(order.discount_percent || 0);
+        const oldDisc = Number(order.discount_amount || 0);
+        const wasPlainPct = pct > 0 && oldDisc === Math.round(oldProductTotal * pct / 100);
+        const newDisc = Math.max(0, Math.min(
+            wasPlainPct ? Math.round(newProductTotal * pct / 100) : oldDisc, newProductTotal));
+        const ship = Number(order.shipping_cost || 0);
+        const oldTotal = oldProductTotal - Math.max(0, Math.min(oldDisc, oldProductTotal)) + ship;
+        const newTotal = newProductTotal - newDisc + ship;
+        // DP yang sudah diterima tidak boleh melebihi tagihan: sisanya jadi utang
+        // toko ke customer, dan itu harus diputuskan admin, bukan terjadi diam-diam.
+        const dp = Number(order.dp_amount || 0);
+        if (dp > 0 && dp > newTotal)
+            return res.status(400).json({ error: `DP yang sudah dibayar (Rp ${dp.toLocaleString('id-ID')}) akan melebihi total baru (Rp ${newTotal.toLocaleString('id-ID')}). Sesuaikan DP dulu.` });
+
+        const desk = `${item.product_name} ${item.color}${item.variant_type && item.variant_type !== 'null' ? ' ' + item.variant_type : ''} ${item.size} x${item.quantity}`;
+        await withTransaction(async (client) => {
+            const expLama = await client.query(
+                `SELECT MIN(expires_at) AS exp FROM stock_holds WHERE order_id = $1 AND released_at IS NULL`,
+                [order.id]);
+            await client.query('DELETE FROM order_items WHERE id = $1 AND order_id = $2', [item.id, order.id]);
+            await client.query(
+                `UPDATE orders SET total_amount = $1, discount_amount = $2, embroidery_details = $3,
+                                   has_bordir_nama = $4, has_bordir_logo = $5,
+                                   bordir_status = CASE WHEN ($4 OR $5) THEN bordir_status ELSE NULL END,
+                                   updated_at = NOW() WHERE id = $6`,
+                [newTotal, newDisc, embBaru.length ? JSON.stringify(embBaru) : null, sisaNama, sisaLogo, order.id]);
+            await client.query(
+                `INSERT INTO order_photos (order_id, step, photo_url, note, performed_by) VALUES ($1,'edit',NULL,$2,$3)`,
+                [order.id, `Hapus item: ${desk}${myEntries.length ? ` (+ ${myEntries.length} entry bordir)` : ''} · total Rp ${oldTotal} → Rp ${newTotal}`, req.user.username]);
+            // Tahanan stok disusun ulang dari sisa isi pesanan; jam kedaluwarsa
+            // dipertahankan (menghapus item bukan alasan memperpanjang tahanan).
+            await lepasTahanan(client, order.id, 'item dihapus');
+            const sisa = await client.query('SELECT * FROM order_items WHERE order_id = $1', [order.id]);
+            await pasangTahanan(client, order.id, sisa.rows, order.order_source,
+                expLama.rows[0] && expLama.rows[0].exp ? new Date(expLama.rows[0].exp) : null);
+        });
+
+        res.json({
+            message: `Item dihapus: ${desk}`,
+            order_total: newTotal,
+            discount_amount: newDisc,
+            bordir_removed: myEntries.length,
+            shipping_note: `Ongkir Rp ${ship.toLocaleString('id-ID')} TIDAK ikut dihitung ulang. Cek lewat Edit Pesanan kalau beratnya jadi beda.`,
         });
     } catch (err) { res.status(err.statusCode || 500).json({ error: err.message }); }
 });

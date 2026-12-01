@@ -8786,6 +8786,9 @@ async function viewOrder(id) {
                             : `<span class="ml-1 align-middle text-[9px] font-bold px-1.5 py-0.5 rounded bg-orange-400/15 text-orange-300 border border-orange-400/25">📦 PRE-ORDER ${i.quantity} PCS · menunggu stok</span>`) : ''}
                     </p>
                     <p class="text-xs text-white/40 mt-0.5">${esc(i.size)} · ${esc(i.color)}${i.variant_type&&i.variant_type!=='null'?' · '+esc(i.variant_type):''} · x${i.quantity}
+                        ${(canEditItem && (o.items || []).length > 1)
+                            ? `<button onclick="hapusItemPesanan(${o.id}, ${i.id})" class="edit-action ml-1.5 text-red-400/60 hover:text-red-300" title="Hapus item ini dari pesanan"><i class="fa-solid fa-trash-can text-[10px]"></i></button>`
+                            : ''}
                         ${(() => {
                             if (i.is_custom_size || i.is_custom_product) return '';
                             // Belum dibayar → edit penuh (produk/warna/variant/size).
@@ -11457,15 +11460,21 @@ async function openEditItemModal(orderId, itemId) {
                         <div><label class="block text-[11px] text-white/50 mb-1">Ukuran</label>
                             <select id="ei-size" class="w-full !py-2 !text-sm" disabled><option value="">--</option></select></div>
                     </div>
-                    <div class="w-28">
-                        <label class="block text-[11px] text-white/50 mb-1">Jumlah (pcs)</label>
-                        <input id="ei-qty" type="number" min="1" max="999" step="1" value="${Number(item.quantity || 1)}" class="w-full !py-2 !text-sm" />
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[11px] text-white/50 mb-1">Jumlah (pcs)</label>
+                            <input id="ei-qty" type="number" min="1" max="999" step="1" value="${Number(item.quantity || 1)}" class="w-full !py-2 !text-sm" />
+                        </div>
+                        <div id="ei-harga-khusus-wrap" class="hidden">
+                            <label class="block text-[11px] text-white/50 mb-1">Harga Khusus <span class="text-white/25">(opsional)</span></label>
+                            <input id="ei-harga-khusus" type="number" min="0" step="1000" placeholder="pakai harga katalog" class="w-full !py-2 !text-sm" />
+                        </div>
                     </div>
                 </div>
                 <div id="ei-preview" class="mt-3 p-3 rounded-xl bg-white/4 border border-white/8 text-[11px] text-white/60 space-y-1">
                     <p class="text-white/40">Pilih varian untuk melihat harga barunya.</p>
                 </div>
-                <p class="text-[10px] text-white/30 mt-2 leading-relaxed">Hanya bisa selama pesanan <b>belum dibayar</b>. Stok dipotong saat pembayaran dikonfirmasi, jadi selalu mengikuti isi pesanan yang terakhir disimpan. Isi bordir & ongkir tidak ikut berubah otomatis — keduanya punya tombol editnya sendiri.</p>
+                <p class="text-[10px] text-white/30 mt-2 leading-relaxed">Hanya bisa selama pesanan <b>belum dibayar</b>. Stok dipotong saat pembayaran dikonfirmasi, jadi selalu mengikuti isi pesanan yang terakhir disimpan. Harga khusus = harga produk per pcs (bordir ditambahkan otomatis); kosongkan untuk memakai harga katalog terbaru. Isi bordir & ongkir tidak ikut berubah otomatis, keduanya punya tombol editnya sendiri.</p>
                 <div class="flex gap-2 mt-4">
                     <button id="ei-save" onclick="submitEditItem(${orderId}, ${itemId})" disabled class="flex-1 py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-cyan-200 font-bold text-sm transition disabled:opacity-40 disabled:cursor-not-allowed">Simpan Perubahan</button>
                     <button onclick="document.getElementById('edit-item-modal').remove()" class="px-4 py-2.5 rounded-xl bg-white/8 hover:bg-white/12 text-white/60 text-sm transition">Batal</button>
@@ -11477,6 +11486,12 @@ async function openEditItemModal(orderId, itemId) {
 
     // State dipakai bersama oleh cascade + preview + submit.
     modal._ctx = { order: o, item, inv: [] };
+    // Harga khusus hanya untuk admin (server juga menolak staf) dan tidak untuk
+    // item bonus yang selalu Rp 0.
+    const akuAdminEi = (JSON.parse(localStorage.getItem('ws_admin_user') || '{}').role === 'admin');
+    document.getElementById('ei-harga-khusus-wrap')?.classList.toggle('hidden', !akuAdminEi || !!item.is_bonus);
+    const khususEl = document.getElementById('ei-harga-khusus');
+    if (khususEl) khususEl.oninput = () => eiPreview();
 
     try {
         if (!_editItemProducts) {
@@ -11587,7 +11602,7 @@ function eiPreview() {
     const qtyEl = document.getElementById('ei-qty');
     const qty = Math.max(1, Math.min(999, parseInt(qtyEl && qtyEl.value, 10) || 1));
     const oldQty = Number(it.quantity || 1);
-    const unchanged = pid === it.product_id && color === it.color
+    const variantSama = pid === it.product_id && color === it.color
         && String(variant) === String(it.variant_type || 'null') && size === it.size
         && qty === oldQty;
 
@@ -11606,7 +11621,11 @@ function eiPreview() {
     const logoP = it.bordir_logo ? Number(it.bordir_logo_price ?? 30000) : 0;
     const base = (prod.price_by_type && variant && variant !== 'null' && prod.price_by_type[variant] != null)
         ? Number(prod.price_by_type[variant]) : Number(prod.price || 0);
-    const newUnit = it.is_bonus ? 0 : base + namaP + logoP;
+    const khusus = parseInt(document.getElementById('ei-harga-khusus')?.value, 10);
+    const pakaiKhusus = !it.is_bonus && Number.isInteger(khusus) && khusus > 0;
+    const newUnit = it.is_bonus ? 0 : (pakaiKhusus ? khusus : base) + namaP + logoP;
+    // Varian sama tapi harga beda = tetap perubahan (membetulkan harga lama).
+    const unchanged = variantSama && newUnit === Number(it.price || 0);
 
     const items = (o.items || []);
     const oldProductTotal = items.reduce((s, r) => s + Number(r.price || 0) * Number(r.quantity || 0), 0);
@@ -11628,13 +11647,41 @@ function eiPreview() {
         : `<span class="text-white/40 line-through">Rp ${fmt(a)}</span> → <span class="text-green-400 font-bold">Rp ${fmt(b)}</span>`;
 
     box.innerHTML = `
-        <p>Harga satuan: ${arrow(Number(it.price || 0), newUnit)}${it.is_bonus ? ' <span class="text-amber-300">(bonus — tetap gratis)</span>' : ''}</p>
+        <p>Harga satuan: ${arrow(Number(it.price || 0), newUnit)}${it.is_bonus ? ' <span class="text-amber-300">(bonus — tetap gratis)</span>' : ''}${(namaP + logoP) > 0 && !it.is_bonus ? ` <span class="text-white/35">(produk Rp ${fmt(pakaiKhusus ? khusus : base)} + bordir Rp ${fmt(namaP + logoP)})</span>` : ''}</p>
+        ${pakaiKhusus ? `<p class="text-amber-300/80">Harga khusus dipakai, harga katalognya Rp ${fmt(base)}.</p>` : ''}
+        ${variantSama && !unchanged && !pakaiKhusus ? '<p class="text-white/35">Barang tetap sama, harganya disesuaikan ke harga katalog terbaru.</p>' : ''}
         <p>Subtotal baris${qty !== oldQty ? ` (×${oldQty} → ×${qty})` : ` (×${qty})`}: ${arrow(Number(it.price || 0) * oldQty, newUnit * qty)}</p>
         ${newDisc !== oldDisc ? `<p>Diskon: ${arrow(oldDisc, newDisc)}</p>` : ''}
         <p class="pt-1 border-t border-white/8">Total pesanan: ${arrow(oldTotal, newTotal)}</p>
         <p class="text-white/35">Stok varian ini: ${stock}${willBePO ? ` — kurang dari ${qty}, baris otomatis jadi <span class="text-orange-300">Pre-Order</span>` : ''}</p>
         ${qty !== oldQty ? '<p class="text-white/35">Ongkir tidak ikut dihitung ulang — cek lewat Edit Pesanan kalau beratnya jadi beda.</p>' : ''}`;
     if (saveBtn) saveBtn.disabled = unchanged;
+}
+
+// Hapus satu baris dari pesanan yang BELUM dibayar. Server yang menghitung
+// ulang total, membuang bordir baris itu, dan melepas tahanan stoknya.
+async function hapusItemPesanan(orderId, itemId) {
+    let o = (window._currentOrder && window._currentOrder.id === orderId) ? window._currentOrder : null;
+    if (!o) o = (typeof cachedOrders !== 'undefined' ? cachedOrders : []).find(x => x.id === orderId);
+    const it = o ? (o.items || []).find(i => i.id === itemId) : null;
+    if (!it) { toast('Item tidak ditemukan.', true); return; }
+    const vt = it.variant_type && it.variant_type !== 'null' ? ' ' + it.variant_type : '';
+    const nama = `${it.product_name} ${it.color}${vt} ${it.size} x${it.quantity}`;
+    const subtotal = Number(it.price || 0) * Number(it.quantity || 0);
+    let pesan = `Hapus item ini dari pesanan?\n\n${nama}\nSubtotal Rp ${fmt(subtotal)}`;
+    if (it.bordir_nama || it.bordir_logo) pesan += '\n\nBordir untuk item ini ikut terhapus.';
+    pesan += '\n\nOngkir tidak ikut dihitung ulang.';
+    if (!confirm(pesan)) return;
+    try {
+        const res = await apiFetch(`/api/orders/${orderId}/items/${itemId}`, { method: 'DELETE' });
+        if (!res) return;
+        toast('✅ ' + (res.message || 'Item dihapus') + ` · total baru Rp ${fmt(res.order_total)}`);
+        if (typeof closeOrderModal === 'function') closeOrderModal();
+        viewOrder(orderId);
+        if (typeof loadOrders === 'function') loadOrders();
+    } catch (e) {
+        toast('Gagal: ' + e.message, true);
+    }
 }
 
 async function submitEditItem(orderId, itemId) {
@@ -11646,6 +11693,8 @@ async function submitEditItem(orderId, itemId) {
         fd.append('variant_type', document.getElementById('ei-variant').value);
         fd.append('size', document.getElementById('ei-size').value);
         fd.append('quantity', document.getElementById('ei-qty').value);
+        const khusus = parseInt(document.getElementById('ei-harga-khusus')?.value, 10);
+        if (Number.isInteger(khusus) && khusus > 0) fd.append('custom_price', String(khusus));
         if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan…'; }
         const res = await apiFetch(`/api/orders/${orderId}/items/${itemId}`, { method: 'PUT', body: fd });
         toast('✅ ' + (res.message || 'Item diperbarui'));
