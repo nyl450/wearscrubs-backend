@@ -359,13 +359,14 @@
 
     /* Mobile: table -> card layout (each row becomes a vertical card) */
     @media (max-width: 640px) {
-      #bulk-rows-body tr { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "num actions" "size size" "name name" "line2 line2"; gap: 8px; padding: 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; margin-bottom: 8px; background: rgba(255,255,255,0.02); }
+      #bulk-rows-body tr { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "num actions" "size size" "name name" "line2 line2" "free free"; gap: 8px; padding: 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; margin-bottom: 8px; background: rgba(255,255,255,0.02); }
       #bulk-rows-body td { display: block; padding: 0; }
       #bulk-rows-body td:nth-child(1) { grid-area: num; font-size: 11px; }
       #bulk-rows-body td:nth-child(2) { grid-area: size; }
       #bulk-rows-body td:nth-child(3) { grid-area: name; }
       #bulk-rows-body td:nth-child(4) { grid-area: line2; }
-      #bulk-rows-body td:nth-child(5) { grid-area: actions; text-align: right; align-self: start; }
+      #bulk-rows-body td:nth-child(5) { grid-area: free; text-align: left; }
+      #bulk-rows-body td:nth-child(6) { grid-area: actions; text-align: right; align-self: start; }
       #bulk-rows-body .bulk-cell-label { display: block; font-size: 10px; color: rgba(255,255,255,0.4); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 4px; font-weight: 600; }
       #bulk-rows-body .bulk-input { font-size: 14px; padding: 10px 12px; }
       /* Hide table header on mobile (cards self-label via .bulk-cell-label) */
@@ -507,6 +508,7 @@
 
     /* Order bulk mode */
     .order-card.bulk-selectable { cursor: pointer; }
+    tr.bulk-row-free { background: rgba(251,191,36,0.06); }
     .order-card.bulk-selected { box-shadow: inset 0 0 0 2px #6366f1; background: rgba(99,102,241,0.06) !important; }
     .order-card .bulk-checkbox { display: none; }
     .order-card.bulk-selectable .bulk-checkbox { display: flex; }
@@ -15334,6 +15336,7 @@ function bulkAddPanel() {
                             <th class="text-left p-2 w-24">Size</th>
                             <th class="text-left p-2">Nama (baris 1)</th>
                             <th class="text-left p-2">Line 2 (opsional)</th>
+                            <th class="bulk-free-col text-center p-2 w-14" title="Barang gratis: produk + bordir Rp 0, stok tetap dipotong">Free</th>
                             <th class="w-20"></th>
                         </tr>
                     </thead>
@@ -15422,6 +15425,7 @@ function bulkAddPanel() {
     `;
 
     container.appendChild(panel);
+    if (!bulkBolehFree()) panel.querySelectorAll('.bulk-free-col').forEach(el => el.classList.add('hidden'));
     bulkPopulateProducts(panel.querySelector('.bulk-cell-product'));
     bulkRenumberPanels();
     bulkUpdateGrandTotal();
@@ -15745,6 +15749,12 @@ function bulkAddRow(el, prefillData) {
             <span class="bulk-cell-label">Line 2 (opsional)</span>
             <input type="text" placeholder="Sp.PD / dkk" class="bulk-input bulk-cell-line2">
         </td>
+        <td class="bulk-free-col p-2 text-center">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none" title="Gratis: produk + bordir Rp 0, stok tetap dipotong">
+                <input type="checkbox" class="bulk-cell-free w-4 h-4 accent-amber-400" onchange="bulkOnFreeChange(this)">
+                <span class="text-[11px] text-amber-300/80">Free</span>
+            </label>
+        </td>
         <td class="p-2 text-right whitespace-nowrap">
             <button title="Duplikat baris" onclick="bulkDuplicateRow(this)" class="text-cyan-300/60 hover:text-cyan-300 text-base mr-2 p-1"><i class="fa-solid fa-copy"></i></button>
             <button title="Hapus baris" onclick="bulkDeleteRow(this)" class="text-red-400/60 hover:text-red-400 text-xl p-1">&times;</button>
@@ -15756,7 +15766,12 @@ function bulkAddRow(el, prefillData) {
         tr.querySelector('.bulk-cell-size').value  = prefillData.size  || '';
         tr.querySelector('.bulk-cell-name').value  = prefillData.name  || '';
         tr.querySelector('.bulk-cell-line2').value = prefillData.line2 || '';
+        if (prefillData.free && bulkBolehFree()) {
+            tr.querySelector('.bulk-cell-free').checked = true;
+            tr.classList.add('bulk-row-free');
+        }
     }
+    if (!bulkBolehFree()) tr.querySelector('.bulk-free-col')?.classList.add('hidden');
 
     bulkUpdateRowCount(panel);
     bulkUpdateStockSummary(panel);
@@ -15764,6 +15779,22 @@ function bulkAddRow(el, prefillData) {
     bulkUpdateGrandTotal();
 
     if (!prefillData) tr.querySelector('.bulk-cell-name').focus();
+}
+
+// Free per baris (1 baris = 1 pcs): produk + bordir Rp 0, stok TETAP dipotong,
+// bordir tetap dikerjakan. Dikirim sebagai is_bonus, jalur yang sama dengan
+// "Jadikan Bonus" di Single Line. Server hanya menerima is_bonus dari admin,
+// jadi kolomnya disembunyikan untuk staf supaya angka di layar tidak menipu.
+function bulkBolehFree() {
+    try { return JSON.parse(localStorage.getItem('ws_admin_user') || '{}').role === 'admin'; } catch (e) { return false; }
+}
+function bulkRowFree(tr) {
+    return bulkBolehFree() && tr.querySelector('.bulk-cell-free')?.checked === true;
+}
+function bulkOnFreeChange(cb) {
+    const tr = cb.closest('tr');
+    if (tr) tr.classList.toggle('bulk-row-free', cb.checked);
+    bulkOnRowChange(cb);
 }
 
 function bulkOnRowChange(sel) {
@@ -15783,6 +15814,7 @@ function bulkDuplicateRow(btn) {
         size:  tr.querySelector('.bulk-cell-size')?.value  || '',
         name:  tr.querySelector('.bulk-cell-name')?.value  || '',
         line2: tr.querySelector('.bulk-cell-line2')?.value || '',
+        free:  tr.querySelector('.bulk-cell-free')?.checked === true,
     };
     // Add new row di akhir tbody, lalu pindah tepat di bawah baris asal
     bulkAddRow(btn, data);
@@ -15918,9 +15950,12 @@ function bulkUpdatePanelTotal(panel) {
     const namaPrice = 20000;
     const logoPrice = parseInt(panel.querySelector('.bulk-cell-logo-price')?.value) || 30000;
 
-    const subProduct = unitPrice * n;
-    const subNama = namaActive ? namaPrice * n : 0;
-    const subLogo = logoActive ? logoPrice * n : 0;
+    // Baris Free tidak ditagih sama sekali (produk + bordir) dan tidak ikut diskon.
+    const nFree = Array.from(rows).filter(bulkRowFree).length;
+    const nBayar = n - nFree;
+    const subProduct = unitPrice * nBayar;
+    const subNama = namaActive ? namaPrice * nBayar : 0;
+    const subLogo = logoActive ? logoPrice * nBayar : 0;
     const grand = subProduct + subNama + subLogo;
 
     // Diskon panel langsung dihitung ke Subtotal Panel (net = grand − diskon).
@@ -15929,11 +15964,12 @@ function bulkUpdatePanelTotal(panel) {
     const net = grand - discount;
 
     sub.querySelector('.bulk-panel-product').textContent = 'Rp ' + subProduct.toLocaleString('id-ID');
-    sub.querySelector('.bulk-panel-product-detail').textContent = n + ' × Rp ' + unitPrice.toLocaleString('id-ID');
+    const freeTxt = nFree ? ' · ' + nFree + ' free' : '';
+    sub.querySelector('.bulk-panel-product-detail').textContent = nBayar + ' × Rp ' + unitPrice.toLocaleString('id-ID') + freeTxt;
     sub.querySelector('.bulk-panel-nama').textContent = 'Rp ' + subNama.toLocaleString('id-ID');
-    sub.querySelector('.bulk-panel-nama-detail').textContent = namaActive ? (n + ' × Rp ' + namaPrice.toLocaleString('id-ID')) : '— off';
+    sub.querySelector('.bulk-panel-nama-detail').textContent = namaActive ? (nBayar + ' × Rp ' + namaPrice.toLocaleString('id-ID') + freeTxt) : '— off';
     sub.querySelector('.bulk-panel-logo').textContent = 'Rp ' + subLogo.toLocaleString('id-ID');
-    sub.querySelector('.bulk-panel-logo-detail').textContent = logoActive ? (n + ' × Rp ' + logoPrice.toLocaleString('id-ID')) : '— off';
+    sub.querySelector('.bulk-panel-logo-detail').textContent = logoActive ? (nBayar + ' × Rp ' + logoPrice.toLocaleString('id-ID') + freeTxt) : '— off';
     sub.querySelector('.bulk-panel-grand').textContent = 'Rp ' + net.toLocaleString('id-ID');
     const discEl = sub.querySelector('.bulk-panel-disc-detail');
     if (discEl) {
@@ -15981,9 +16017,10 @@ function bulkUpdateGrandTotal() {
         const logoActive = panel.querySelector('.bulk-cell-bordir-logo').value === 'true';
         const logoPrice = parseInt(panel.querySelector('.bulk-cell-logo-price')?.value) || 30000;
 
-        const pProduct = unitPrice * n;
-        const pNama = namaActive ? 20000 * n : 0;
-        const pLogo = logoActive ? logoPrice * n : 0;
+        const nBayar = n - Array.from(rows).filter(bulkRowFree).length;
+        const pProduct = unitPrice * nBayar;
+        const pNama = namaActive ? 20000 * nBayar : 0;
+        const pLogo = logoActive ? logoPrice * nBayar : 0;
         totalProduct += pProduct;
         totalPcs += n;
         if (namaActive) { totalNama += pNama; namaPcs += n; }
@@ -16597,13 +16634,16 @@ function kasirAddToCartBulk() {
             if (namaActive && !namaText) { errors.push(pl + ' baris #'+(i+1)+': nama bordir kosong.'); rowErr=true; continue; }
             if (!isCustomColor) { allocated[size]=(allocated[size]||0)+1; }
             const isPO = !isCustomColor && (allocated[size]||0) > (stockPerSize[size]||0);
+            const isFree = bulkRowFree(tr);
             panelItems.push({ product_id: panel._state.selectedProduct.id, color: finalColor, variant_type: variant,
                 size, quantity: 1, bordir_nama: namaActive, bordir_logo: logoActive,
-                bordir_nama_price: namaPrice, bordir_logo_price: logoPrice, is_bonus: false,
+                bordir_nama_price: namaPrice, bordir_logo_price: logoPrice, is_bonus: isFree,
                 is_custom_size: isCustomColor, custom_price: isCustomColor ? customPrice : (hargaKhusus || 0), is_po: isCustomColor ? false : isPO });
-            panelBaseSub   += approxBase;
-            panelBordirSub += (namaActive ? namaPrice : 0) + (logoActive ? logoPrice : 0);
-            panelSubtotal  += approxBase + (namaActive ? namaPrice : 0) + (logoActive ? logoPrice : 0);
+            if (!isFree) {
+                panelBaseSub   += approxBase;
+                panelBordirSub += (namaActive ? namaPrice : 0) + (logoActive ? logoPrice : 0);
+                panelSubtotal  += approxBase + (namaActive ? namaPrice : 0) + (logoActive ? logoPrice : 0);
+            }
             if (namaActive || logoActive) {
                 const il = productName + ' (' + finalColor + ', ' + size + ')';
                 if (namaActive) {
@@ -16621,7 +16661,7 @@ function kasirAddToCartBulk() {
             const discLbl = discTokenLabel(panelDiscToken);
             const panelCat = panel._state.selectedProduct.category || '';
             validGroups.push({ mode: 'bulk',
-                groupLabel: `${productName} ${finalColor} ${variant} · ${panelItems.length} pcs${discAmt > 0 ? ` (${discLbl})` : ''}`,
+                groupLabel: `${productName} ${finalColor} ${variant} · ${panelItems.length} pcs${panelItems.some(x => x.is_bonus) ? ` (${panelItems.filter(x => x.is_bonus).length} free)` : ''}${discAmt > 0 ? ` (${discLbl})` : ''}`,
                 items: panelItems, embroideryDetails: panelEmb,
                 productSubtotal: panelSubtotal, discountLabel: discLbl, discountAmount: discAmt,
                 accessorySubtotal: panelCat === 'aksesoris' ? panelSubtotal : 0,
