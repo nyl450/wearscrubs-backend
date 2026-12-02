@@ -1059,6 +1059,27 @@ async function initDB() {
         ON orders(partner_id, lower(btrim(receipt_no)))
         WHERE receipt_no IS NOT NULL AND btrim(receipt_no) <> '' AND order_status <> 'cancelled'`);
 
+    // ── Mode POS (James, 2 Des 2026): sesi kasir harian ────────────────────────
+    // Pagi hari staf membuka sesi (toko / event / event collab + mitra), lalu
+    // setiap penjualan cukup nama + scan + bayar. Sesi menentukan sumber order,
+    // mitra, dan Consignment di SERVER, jadi kasir tidak bisa salah pilih per
+    // transaksi. Sore hari sesi ditutup dengan rekap uang yang harus disetor.
+    await dbRun(`CREATE TABLE IF NOT EXISTS pos_sessions (
+        id SERIAL PRIMARY KEY,
+        mode TEXT NOT NULL,
+        partner_id INTEGER DEFAULT NULL REFERENCES event_partners(id),
+        event_name TEXT DEFAULT NULL,
+        consign_inc_bordir BOOLEAN DEFAULT TRUE,
+        opened_by TEXT DEFAULT NULL,
+        opened_at TIMESTAMP DEFAULT NOW(),
+        closed_by TEXT DEFAULT NULL,
+        closed_at TIMESTAMP DEFAULT NULL,
+        closing_cash INTEGER DEFAULT NULL,
+        closing_note TEXT DEFAULT NULL
+    )`);
+    await dbRun(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS pos_session_id INTEGER DEFAULT NULL`);
+    await createIdx('CREATE INDEX IF NOT EXISTS idx_orders_pos_session ON orders(pos_session_id)');
+
     // Tagihan partner. Dokumen yang DIKUNCI: begitu terbit, angkanya dibekukan
     // supaya lembar yang sudah dipegang partner tidak berubah kalau ordernya
     // diedit belakangan.
@@ -5191,8 +5212,221 @@ app.get('/api/orders/:id', requireAuth(), async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// MODE POS — sesi kasir harian (James, 2 Des 2026)
+// Pesanan POS TETAP lewat POST /api/orders + PUT confirm-payment (jalur harga &
+// potong stok yang sama). Sesi hanya menetapkan apa yang dulu dipilih manual per
+// transaksi: sumber order, mitra, Consignment, kurir ambil langsung, nomor kwitansi.
+// ═══════════════════════════════════════════════════════════════════════════
+const POS_MODES = { toko: 'offline', event: 'event_offline', collab: 'collaboration_event' };
+const POS_METODE_BAYAR = ['Cash', 'QRIS', 'Transfer BCA / Mandiri'];
+const POS_BAYAR_MITRA = 'Bayar ke Mitra';
+
+async function muatSesiPos(id) {
+    return dbGet(
+        `SELECT s.*, ep.name AS partner_name FROM pos_sessions s
+           LEFT JOIN event_partners ep ON ep.id = s.partner_id WHERE s.id = $1`, [id]);
+}
+
+// Nomor kwitansi otomatis untuk event collab: POS-0001, POS-0002, ... per mitra.
+// Lanjut terus lintas event (sama seperti buku kwitansi yang tidak mulai dari
+// 001). Nomor order batal tidak dipakai ulang. Dipanggil DI DALAM transaksi
+// pembuatan order, setelah baris mitra dikunci, supaya dua tablet di stan yang
+// sama tidak mendapat nomor kembar.
+async function nomorKwitansiPosBerikut(client, partnerId) {
+    await client.query('SELECT id FROM event_partners WHERE id = $1 FOR UPDATE', [partnerId]);
+    const r = await client.query(
+        `SELECT receipt_no FROM orders WHERE partner_id = $1 AND receipt_no LIKE 'POS-%'`, [partnerId]);
+    let maks = 0;
+    for (const row of r.rows) {
+        const m = /^POS-(\d+)$/.exec(String(row.receipt_no || '').trim());
+        if (m) maks = Math.max(maks, parseInt(m[1], 10));
+    }
+    return 'POS-' + String(maks + 1).padStart(4, '0');
+}
+
+// Potongan pesanan POS dihitung di SERVER dari sesi: diskon pelanggan (opsional,
+// Rp atau %) DULU, lalu Consignment 30% dari sisanya untuk event collab — urutan
+// yang sama dengan Kasir (lihat hitungPotonganBerantai), dan labelnya memakai
+// format yang dibaca laporan (pecahPotonganOrder).
+function hitungPotonganPos(sesi, posDiscount, productTotal, bordirTotal) {
+    const pcts = [];
+    const d = posDiscount || {};
+    const nilai = Number(d.value);
+    if (d.kind === 'rp' && Number.isInteger(nilai) && nilai > 0) pcts.push({ rp: nilai });
+    else if (d.kind === 'pct' && Number.isInteger(nilai) && nilai > 0 && nilai <= 100) pcts.push(nilai);
+    if (sesi.mode === 'collab') pcts.push(DISC_CONSIGNMENT_PCT);
+    if (!pcts.length) return { amount: 0, label: null };
+    const incBordir = sesi.mode === 'collab' ? sesi.consign_inc_bordir !== false : true;
+    const base = incBordir ? productTotal : Math.max(0, productTotal - bordirTotal);
+    const amount = Math.max(0, Math.min(hitungPotonganBerantai(base, pcts), productTotal));
+    return { amount, label: amount > 0 ? discLabelDariPcts(pcts, incBordir) : null };
+}
+
+// Rekap satu sesi: dipakai layar POS (berjalan) dan saat tutup kasir.
+async function rekapSesiPos(sesi) {
+    const orders = await dbAll(
+        `SELECT id, order_code, customer_name, total_amount, shipping_cost, discount_amount, discount_label,
+                payment_method, payment_status, order_status, receipt_no, created_at
+           FROM orders WHERE pos_session_id = $1 ORDER BY id`, [sesi.id]);
+    const ids = orders.map(o => o.id);
+    let qtyMap = new Map(), bordirMap = new Map();
+    if (ids.length) {
+        const ph = ids.map((_, i) => '$' + (i + 1)).join(',');
+        const rows = await dbAll(
+            `SELECT order_id, SUM(quantity) AS qty,
+                    SUM(((CASE WHEN bordir_nama THEN COALESCE(bordir_nama_price, 0) ELSE 0 END)
+                       + (CASE WHEN bordir_logo THEN COALESCE(bordir_logo_price, 0) ELSE 0 END)) * quantity) AS bordir
+               FROM order_items WHERE order_id IN (${ph}) GROUP BY order_id`, ids);
+        qtyMap = new Map(rows.map(r => [Number(r.order_id), Number(r.qty || 0)]));
+        bordirMap = new Map(rows.map(r => [Number(r.order_id), Number(r.bordir || 0)]));
+    }
+    const out = { transaksi: 0, pcs: 0, total: 0, per_metode: {}, consignment: 0, diskon_pelanggan: 0,
+                  belum_lunas: [], batal: 0, pesanan: [] };
+    for (const o of orders) {
+        const baris = { id: o.id, order_code: o.order_code, customer_name: o.customer_name,
+            total: Number(o.total_amount || 0), payment_method: o.payment_method || '',
+            payment_status: o.payment_status, order_status: o.order_status, receipt_no: o.receipt_no,
+            pcs: qtyMap.get(Number(o.id)) || 0, created_at: o.created_at };
+        out.pesanan.push(baris);
+        if (o.order_status === 'cancelled') { out.batal++; continue; }
+        if (o.payment_status !== 'paid') { out.belum_lunas.push(baris); continue; }
+        out.transaksi++;
+        out.pcs += baris.pcs;
+        out.total += baris.total;
+        const m = baris.payment_method || 'Lainnya';
+        const pm = out.per_metode[m] || (out.per_metode[m] = { transaksi: 0, total: 0 });
+        pm.transaksi++; pm.total += baris.total;
+        const gross = Number(o.total_amount || 0) - Number(o.shipping_cost || 0) + Number(o.discount_amount || 0);
+        const pot = pecahPotonganOrder(o.discount_label, o.discount_amount, gross, bordirMap.get(Number(o.id)) || 0);
+        out.consignment += pot.consignment;
+        out.diskon_pelanggan += pot.customer;
+    }
+    return out;
+}
+
+const posGuard = requireMenu('manual-order', 'edit');
+
+// Pilihan untuk layar buka sesi: mitra aktif + sesi yang masih terbuka (tablet
+// kedua di stan yang sama cukup bergabung, bukan membuka sesi baru).
+app.get('/api/pos/sessions', posGuard, async (req, res) => {
+    try {
+        const [partners, sesi] = await Promise.all([
+            dbAll(`SELECT id, name FROM event_partners WHERE is_active = TRUE ORDER BY name`),
+            dbAll(`SELECT s.*, ep.name AS partner_name FROM pos_sessions s
+                     LEFT JOIN event_partners ep ON ep.id = s.partner_id
+                    WHERE s.closed_at IS NULL ORDER BY s.opened_at DESC`),
+        ]);
+        res.json({ partners, open: sesi });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/pos/sessions', posGuard, async (req, res) => {
+    try {
+        const mode = String(req.body.mode || '').trim();
+        if (!POS_MODES[mode]) return res.status(400).json({ error: 'Pilih jenis jualan: toko, event, atau event collab.' });
+        let eventName = String(req.body.event_name || '').replace(/[<>"'`\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (mode === 'toko' && !eventName) eventName = 'Toko';
+        if (!eventName) return res.status(400).json({ error: 'Isi nama event.' });
+        let partnerId = null;
+        if (mode === 'collab') {
+            partnerId = parseInt(req.body.partner_id, 10);
+            const prow = Number.isInteger(partnerId)
+                ? await dbGet('SELECT id FROM event_partners WHERE id = $1 AND is_active = TRUE', [partnerId]) : null;
+            if (!prow) return res.status(400).json({ error: 'Pilih mitra untuk event collab.' });
+        }
+        // Sesi yang sama masih terbuka (tablet lain sudah membukanya) → bergabung.
+        const ada = await dbGet(
+            `SELECT id FROM pos_sessions WHERE closed_at IS NULL AND mode = $1
+                AND COALESCE(partner_id, 0) = $2 AND lower(btrim(COALESCE(event_name, ''))) = lower(btrim($3))`,
+            [mode, partnerId || 0, eventName]);
+        if (ada) return res.json({ ...(await muatSesiPos(ada.id)), joined: true });
+        const incBordir = !(req.body.consign_inc_bordir === false || req.body.consign_inc_bordir === 'false');
+        const r = await dbRun(
+            `INSERT INTO pos_sessions (mode, partner_id, event_name, consign_inc_bordir, opened_by)
+             VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+            [mode, partnerId, eventName, incBordir, req.user.username]);
+        const id = r.rows ? r.rows[0].id : r.lastID;
+        res.json(await muatSesiPos(id));
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.get('/api/pos/sessions/:id/rekap', posGuard, async (req, res) => {
+    try {
+        const sesi = await muatSesiPos(req.params.id);
+        if (!sesi) return res.status(404).json({ error: 'Sesi tidak ditemukan' });
+        res.json({ session: sesi, rekap: await rekapSesiPos(sesi) });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Tutup kasir. Ditolak kalau masih ada pesanan yang belum lunas (pembeli batal
+// di tengah jalan) kecuali force — supaya tidak ada pesanan gantung yang
+// menahan stok tanpa ketahuan.
+app.post('/api/pos/sessions/:id/close', posGuard, async (req, res) => {
+    try {
+        const sesi = await muatSesiPos(req.params.id);
+        if (!sesi) return res.status(404).json({ error: 'Sesi tidak ditemukan' });
+        if (sesi.closed_at) return res.status(400).json({ error: 'Sesi ini sudah ditutup.' });
+        const rekap = await rekapSesiPos(sesi);
+        const force = req.body.force === true || req.body.force === 'true';
+        if (rekap.belum_lunas.length && !force)
+            return res.status(409).json({ error: `Masih ada ${rekap.belum_lunas.length} pesanan belum lunas di sesi ini. Selesaikan atau batalkan dulu.`, belum_lunas: rekap.belum_lunas });
+        const rawCash = parseInt(req.body.closing_cash, 10);
+        const cash = Number.isInteger(rawCash) && rawCash >= 0 ? rawCash : null;
+        const note = String(req.body.closing_note || '').replace(/[<>]/g, '').trim().slice(0, 500) || null;
+        await dbRun(
+            `UPDATE pos_sessions SET closed_at = NOW(), closed_by = $1, closing_cash = $2, closing_note = $3 WHERE id = $4`,
+            [req.user.username, cash, note, sesi.id]);
+        res.json({ message: 'Kasir ditutup', session: await muatSesiPos(sesi.id), rekap });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Pembeli tidak jadi bayar di layar bayar POS. Endpoint batal biasa khusus
+// admin; staf kasir hanya boleh membatalkan pesanan POS yang BELUM lunas dari
+// sesi yang masih buka (belum ada stok terpotong, cukup lepas tahanannya).
+app.post('/api/pos/orders/:id/void', posGuard, async (req, res) => {
+    try {
+        const order = await dbGet('SELECT * FROM orders WHERE id = $1', [req.params.id]);
+        if (!order || !order.pos_session_id) return res.status(404).json({ error: 'Pesanan POS tidak ditemukan' });
+        if (order.payment_status === 'paid') return res.status(400).json({ error: 'Pesanan sudah lunas. Pembatalan lewat admin (refund).' });
+        if (order.order_status === 'cancelled') return res.status(400).json({ error: 'Pesanan sudah dibatalkan' });
+        const sesi = await muatSesiPos(order.pos_session_id);
+        if (!sesi || sesi.closed_at) return res.status(400).json({ error: 'Sesi kasirnya sudah ditutup. Pembatalan lewat admin.' });
+        await withTransaction(async (client) => {
+            await client.query(
+                `UPDATE orders SET order_status = 'cancelled', cancelled_by = $1, cancel_reason = $2, updated_at = NOW() WHERE id = $3`,
+                [req.user.username, 'Batal di kasir POS (pembeli tidak jadi)', order.id]);
+            await lepasTahanan(client, order.id, 'batal di kasir POS');
+        });
+        res.json({ message: 'Transaksi dibatalkan' });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 app.post('/api/orders', async (req, res) => {
     try {
+        // ── Pesanan dari Mode POS: sesi menetapkan isi yang dulu dipilih manual ──
+        let posSession = null;
+        if (req.body && req.body.pos_session_id != null && req.body.pos_session_id !== '') {
+            const u = getOptionalUser(req);
+            if (!u || !(u.role === 'admin' || hasMenu(u, 'manual-order', 'edit')))
+                return res.status(403).json({ error: 'Mode POS hanya untuk staf yang punya akses Kasir.' });
+            posSession = await muatSesiPos(parseInt(req.body.pos_session_id, 10));
+            if (!posSession) return res.status(400).json({ error: 'Sesi kasir tidak ditemukan. Buka sesi baru.' });
+            if (posSession.closed_at) return res.status(400).json({ error: 'Sesi kasir ini sudah ditutup. Buka sesi baru.' });
+            const b = req.body;
+            b.order_source = POS_MODES[posSession.mode];
+            b.billing_to = posSession.mode === 'collab' ? posSession.partner_name : null;
+            b.shipping_courier = PICKUP_COURIER;
+            b.shipping_cost = 0;
+            b.shipping_city = b.shipping_city || '';
+            b.shipping_weight_kg = 0;
+            if (!String(b.customer_address || '').trim()) b.customer_address = 'Diambil di ' + (posSession.event_name || 'toko');
+            b.payment_method = posSession.mode === 'collab' ? POS_BAYAR_MITRA
+                : (POS_METODE_BAYAR.includes(b.payment_method) ? b.payment_method : '');
+            b.receipt_no = null; b.voucher_no = null;      // kwitansi collab dibuat otomatis
+            b.picked_up = false; b.dp_amount = 0; b.invoice_date = null;
+            delete b.discount_amount_custom; b.discount_percent = 0;
+        }
         const {
             customer_name, customer_phone, customer_address, customer_email, items, notes,
             shipping_city, shipping_cost, embroidery_details,
@@ -5466,7 +5700,7 @@ app.post('/api/orders', async (req, res) => {
         // payment_method: restrict to a known set (or empty) — block arbitrary injected text.
         // Public checkout kirim semantic value ('bank_transfer'/'qris'); admin form
         // dashboard pakai value lama (BCA/Mandiri/QRIS/Bonus-Free) — keduanya diterima.
-        const ALLOWED_PAYMENT = ['Transfer BCA / Mandiri','BCA','BRI','Mandiri','BNI','QRIS','Cash','Voucher','Bonus/Free','bank_transfer','qris'];
+        const ALLOWED_PAYMENT = ['Transfer BCA / Mandiri','BCA','BRI','Mandiri','BNI','QRIS','Cash','Voucher','Bonus/Free','bank_transfer','qris',POS_BAYAR_MITRA];
         const safePaymentMethod = ALLOWED_PAYMENT.includes(payment_method) ? payment_method : '';
 
         // billing_to: nama partner yang ditagih. Admin-only & hanya relevan untuk
@@ -5483,7 +5717,9 @@ app.post('/api/orders', async (req, res) => {
         // NULL, jadi tidak ada order yang gagal cuma karena partnernya belum
         // terdaftar. Tagihan partner mencocokkan lewat KEDUANYA selama transisi.
         let safePartnerId = null;
-        if (safeBillingTo) {
+        if (posSession && posSession.mode === 'collab') {
+            safePartnerId = posSession.partner_id;
+        } else if (safeBillingTo) {
             const prow = await dbGet(
                 'SELECT id FROM event_partners WHERE lower(btrim(name)) = lower(btrim($1))', [safeBillingTo]);
             safePartnerId = prow ? prow.id : null;
@@ -5491,7 +5727,7 @@ app.post('/api/orders', async (req, res) => {
 
         // receipt_no: nomor lembar kwitansi fisik. Hanya relevan (dan hanya
         // diterima) untuk collaboration_event — order lain tidak punya buku kwitansi.
-        const safeReceiptNo = (isAdmin && safeOrderSource === 'collaboration_event')
+        let safeReceiptNo = (isAdmin && safeOrderSource === 'collaboration_event')
             ? sanitizeReceiptNo(receipt_no)
             : null;
         const safeVoucherNo = (isAdmin && safeOrderSource === 'collaboration_event')
@@ -5550,13 +5786,18 @@ app.post('/api/orders', async (req, res) => {
         const discountAmountRaw = discountAmountCustom !== null ? discountAmountCustom : Math.round(productTotal * safeDiscountPct / 100);
         // Clamp: diskon tidak boleh melebihi subtotal produk (cegah total_amount negatif
         // yang merusak invoice/report/refund). Konsisten dgn clamp DP di bawah.
-        const discountAmount = Math.max(0, Math.min(discountAmountRaw, productTotal));
+        let discountAmount = Math.max(0, Math.min(discountAmountRaw, productTotal));
         // Potongan nol tidak boleh meninggalkan label. Sebelumnya jalur keranjang
         // selalu mengisi "Diskon per produk" walau nominalnya 0 — label hantu yang
         // membuat order terlihat seperti punya diskon padahal tidak.
-        const discountLabel = discountAmount === 0 ? null : (discountAmountCustom !== null
+        let discountLabel = discountAmount === 0 ? null : (discountAmountCustom !== null
             ? (req.body.discount_label_custom || 'Diskon per produk') || null
             : (safeDiscountPct === 5 ? 'Diskon 5%' : safeDiscountPct === 30 ? 'Consignment 30%' : null));
+        if (posSession) {
+            const bordirTotal = itemDetails.reduce((t, it) => t + Number(it.embroidery_cost || 0) * Number(it.quantity || 0), 0);
+            const pot = hitungPotonganPos(posSession, req.body.pos_discount, productTotal, bordirTotal);
+            discountAmount = pot.amount; discountLabel = pot.label;
+        }
         if (barangDiambil) shippingCost = 0;
         const total = productTotal - discountAmount + shippingCost;
 
@@ -5641,6 +5882,8 @@ app.post('/api/orders', async (req, res) => {
                 }
             }
 
+            if (posSession && posSession.mode === 'collab')
+                safeReceiptNo = await nomorKwitansiPosBerikut(client, posSession.partner_id);
             const orderResult = await client.query(
                 `INSERT INTO orders (order_code, customer_name, customer_phone, customer_email, customer_address,
                   shipping_city, shipping_courier, shipping_weight_kg, shipping_cost, total_amount,
@@ -5668,6 +5911,8 @@ app.post('/api/orders', async (req, res) => {
                  safeReceiptNo, safeVoucherNo]
             );
             const newOrderId = orderResult.rows[0].id;
+            if (posSession)
+                await client.query('UPDATE orders SET pos_session_id = $1 WHERE id = $2', [posSession.id, newOrderId]);
 
             for (const item of itemDetails) {
                 await client.query(
@@ -5979,7 +6224,18 @@ app.put('/api/orders/:id/confirm-payment', requireMenu('orders','edit'), upload.
         // partner, 17 Sep 2026) dibayar partner lewat tagihan, bukan transfer dari
         // pembeli → bukti transfer opsional untuk keduanya.
         const isFreeOrder = order.payment_method === 'Bonus/Free' || order.payment_method === 'Voucher';
-        if (!req.file && !isFreeOrder) return res.status(400).json({ error: 'Foto bukti pembayaran wajib diupload' });
+        // Mode POS (James, 2 Des 2026): penjualan tatap muka tanpa foto bukti;
+        // pengamannya rekap tutup kasir (setoran tunai & mutasi QRIS/transfer).
+        // Metode bayar dipilih di layar bayar, sesudah total dari server terlihat.
+        const isPosOrder = !!order.pos_session_id;
+        let posMetode = null;
+        if (isPosOrder && order.order_source !== 'collaboration_event') {
+            const m = String((req.body && req.body.payment_method) || order.payment_method || '').trim();
+            if (!POS_METODE_BAYAR.includes(m))
+                return res.status(400).json({ error: 'Pilih metode bayar: Cash, QRIS, atau Transfer.' });
+            posMetode = m;
+        }
+        if (!req.file && !isFreeOrder && !isPosOrder) return res.status(400).json({ error: 'Foto bukti pembayaran wajib diupload' });
 
         // Upload to Supabase BEFORE the transaction — external call, can be slow.
         // If TX later fails, the photo becomes orphan (harmless, tiny size).
@@ -6197,6 +6453,8 @@ app.put('/api/orders/:id/confirm-payment', requireMenu('orders','edit'), upload.
                 `UPDATE orders SET payment_status = 'paid', order_status = $1, paid_at = NOW(), updated_at = NOW() WHERE id = $2`,
                 [ns, order.id]
             );
+            if (posMetode)
+                await client.query('UPDATE orders SET payment_method = $1 WHERE id = $2', [posMetode, order.id]);
             // Audit record utk timeline kalau langsung done (skip Kemas/Kirim).
             if (ns === 'done') {
                 await client.query(
@@ -6790,7 +7048,7 @@ app.put('/api/orders/:id/edit', requireMenu('orders','edit'), upload.none(), asy
         }
         // Payment method — whitelist (same as POST /orders)
         if (payment_method !== undefined) {
-            const ALLOWED_PAYMENT = ['Transfer BCA / Mandiri','BCA','BRI','Mandiri','BNI','QRIS','Cash','Voucher','Bonus/Free','bank_transfer','qris'];
+            const ALLOWED_PAYMENT = ['Transfer BCA / Mandiri','BCA','BRI','Mandiri','BNI','QRIS','Cash','Voucher','Bonus/Free','bank_transfer','qris',POS_BAYAR_MITRA];
             const safe = ALLOWED_PAYMENT.includes(payment_method) ? payment_method : '';
             setClauses.push(`payment_method = $${idx++}`); params.push(safe);
         }

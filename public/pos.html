@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Kasir POS - Wearscrubs</title>
+<link rel="icon" type="image/png" href="images/logo/fav ws.png">
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+  * { font-family: 'Inter', sans-serif; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { background: #0e0e10; color: #f4f4f5; }
+  body input[type=text], body input[type=tel], body input[type=number], body select, body textarea {
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: #fff;
+    border-radius: 0.75rem; padding: 0.7rem 0.9rem; font-size: 0.95rem; width: 100%; min-height: 48px; outline: none;
+  }
+  body input:focus, body select:focus, body textarea:focus { border-color: rgba(45,212,191,0.6); background: rgba(255,255,255,0.07); }
+  body select option { background: #1c1c1f; }
+  body input[type=number]::-webkit-outer-spin-button, body input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  body input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+  .card { background: #17171a; border: 1px solid rgba(255,255,255,0.08); border-radius: 1rem; }
+  .btn { border-radius: 0.85rem; font-weight: 700; transition: transform 120ms ease, background 150ms ease, opacity 150ms; }
+  .btn:active { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .spin { animation: spin 600ms linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+  .flash-ok { animation: flashok 700ms ease; } @keyframes flashok { 0% { background: rgba(45,212,191,0.25); } 100% { background: transparent; } }
+  #toast { transition: opacity 200ms, transform 200ms; }
+</style>
+</head>
+<body class="min-h-[100dvh]">
+
+<!-- ═══ HEADER ═══ -->
+<header class="sticky top-0 z-30 bg-[#0e0e10]/95 backdrop-blur border-b border-white/8">
+  <div class="max-w-[1400px] mx-auto px-4 h-14 flex items-center gap-3">
+    <a href="dashboard.html" class="text-white/40 hover:text-white text-sm flex items-center gap-2 shrink-0"><i class="fa-solid fa-arrow-left"></i><span class="hidden sm:inline">Dashboard</span></a>
+    <div class="w-px h-6 bg-white/10"></div>
+    <div class="min-w-0 flex-1">
+      <p class="text-sm font-bold leading-tight">Kasir POS</p>
+      <p id="hdr-sesi" class="text-[11px] text-white/45 truncate">Belum ada sesi</p>
+    </div>
+    <div id="hdr-actions" class="hidden flex items-center gap-2">
+      <button onclick="bukaRekap()" class="btn text-xs px-3 py-2 bg-white/6 hover:bg-white/10 border border-white/10"><i class="fa-solid fa-receipt"></i><span class="hidden sm:inline ml-1.5">Rekap &amp; Tutup Kasir</span></button>
+      <button onclick="gantiSesi()" class="btn text-xs px-3 py-2 bg-white/6 hover:bg-white/10 border border-white/10" title="Pindah sesi tanpa menutup"><i class="fa-solid fa-right-left"></i></button>
+    </div>
+  </div>
+</header>
+
+<!-- ═══ LAYAR 1: BUKA SESI ═══ -->
+<main id="scr-sesi" class="hidden max-w-2xl mx-auto px-4 py-6 space-y-5">
+  <div>
+    <h1 class="text-xl font-extrabold">Mulai jualan hari ini</h1>
+    <p class="text-sm text-white/50 mt-1">Pilih sekali di pagi hari. Semua transaksi sampai tutup kasir ikut pengaturan ini.</p>
+  </div>
+
+  <div id="sesi-terbuka-wrap" class="hidden card p-4 space-y-2">
+    <p class="text-xs font-bold text-white/60 uppercase tracking-wide">Sesi yang masih buka</p>
+    <div id="sesi-terbuka" class="space-y-2"></div>
+    <p class="text-[11px] text-white/35">Tablet kedua di stan yang sama cukup bergabung ke sesi ini.</p>
+  </div>
+
+  <div class="card p-4 space-y-4">
+    <p class="text-xs font-bold text-white/60 uppercase tracking-wide">Sesi baru</p>
+    <div class="grid grid-cols-3 gap-2" id="mode-pilih">
+      <button data-mode="toko" onclick="pilihMode('toko')" class="mode-btn btn p-3 text-left border border-white/10 bg-white/4">
+        <i class="fa-solid fa-store text-teal-300"></i><p class="text-sm mt-2">Toko</p><p class="text-[11px] text-white/40 font-normal">Walk-in di toko sendiri</p>
+      </button>
+      <button data-mode="event" onclick="pilihMode('event')" class="mode-btn btn p-3 text-left border border-white/10 bg-white/4">
+        <i class="fa-solid fa-tent text-teal-300"></i><p class="text-sm mt-2">Event</p><p class="text-[11px] text-white/40 font-normal">Bazar / pameran sendiri</p>
+      </button>
+      <button data-mode="collab" onclick="pilihMode('collab')" class="mode-btn btn p-3 text-left border border-white/10 bg-white/4">
+        <i class="fa-solid fa-handshake text-teal-300"></i><p class="text-sm mt-2">Event Collab</p><p class="text-[11px] text-white/40 font-normal">Bersama mitra, consignment</p>
+      </button>
+    </div>
+    <div id="f-mitra-wrap" class="hidden">
+      <label class="block text-xs text-white/55 mb-1">Mitra</label>
+      <select id="f-mitra"></select>
+    </div>
+    <div id="f-event-wrap" class="hidden">
+      <label class="block text-xs text-white/55 mb-1">Nama event</label>
+      <input id="f-event" type="text" maxlength="120" placeholder="Contoh: PDGI Jakarta Desember 2026">
+    </div>
+    <label id="f-incbordir-wrap" class="hidden flex items-start gap-2.5 text-sm cursor-pointer select-none">
+      <input id="f-incbordir" type="checkbox" checked class="w-4 h-4 mt-0.5 accent-teal-500">
+      <span>Consignment 30% juga memotong harga bordir <span class="block text-[11px] text-white/40">Lepas centang kalau kesepakatan dengan mitra: consignment hanya dari harga produk.</span></span>
+    </label>
+    <button id="btn-buka" onclick="bukaSesi()" disabled class="btn w-full py-3.5 bg-teal-500 hover:bg-teal-400 text-black">Mulai Jualan</button>
+  </div>
+</main>
+
+<!-- ═══ LAYAR 2: JUALAN ═══ -->
+<main id="scr-jual" class="hidden max-w-[1400px] mx-auto px-4 py-4 grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-4 pb-32 lg:pb-6">
+  <!-- Kiri: scan + keranjang -->
+  <section class="space-y-3 min-w-0">
+    <div class="card p-3">
+      <div class="flex gap-2">
+        <div class="relative flex-1">
+          <i class="fa-solid fa-barcode absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35"></i>
+          <input id="scan" type="text" inputmode="numeric" autocomplete="off" placeholder="Scan barcode di sini" style="padding-left:2.5rem">
+        </div>
+        <button onclick="bukaPilihManual()" class="btn px-4 bg-white/6 hover:bg-white/10 border border-white/10 text-sm shrink-0"><i class="fa-solid fa-magnifying-glass"></i><span class="hidden sm:inline ml-1.5">Cari manual</span></button>
+      </div>
+      <p id="scan-msg" class="text-[11px] text-white/35 mt-2">Scanner bisa dipakai kapan saja, walau kursor sedang di kotak nama.</p>
+    </div>
+
+    <div class="card">
+      <div class="px-4 py-3 border-b border-white/8 flex items-center justify-between">
+        <p class="text-sm font-bold">Keranjang <span id="cart-count" class="text-white/40 font-normal"></span></p>
+        <button id="btn-kosongkan" onclick="kosongkan()" class="hidden text-xs text-white/40 hover:text-red-300">Kosongkan</button>
+      </div>
+      <div id="cart" class="divide-y divide-white/6"></div>
+      <div id="cart-empty" class="px-4 py-12 text-center text-white/35 text-sm">
+        <i class="fa-solid fa-barcode text-3xl mb-3 block text-white/15"></i>
+        Scan label baju untuk mulai.<br>Barang tanpa label: pakai <b>Cari manual</b>.
+      </div>
+    </div>
+  </section>
+
+  <!-- Kanan: pembeli + total -->
+  <aside class="space-y-3">
+    <div class="card p-4 space-y-3">
+      <div>
+        <label class="block text-xs text-white/55 mb-1">Nama pembeli</label>
+        <input id="c-nama" type="text" maxlength="100" autocomplete="off" placeholder="mis. drg. Andi">
+      </div>
+      <div>
+        <label class="block text-xs text-white/55 mb-1">No. HP <span class="text-white/30">(opsional)</span></label>
+        <input id="c-hp" type="tel" maxlength="20" autocomplete="off" placeholder="08xxxxxxxxxx">
+      </div>
+      <details id="disc-box" class="group">
+        <summary class="text-xs text-teal-300 cursor-pointer select-none list-none flex items-center gap-1.5"><i class="fa-solid fa-tag"></i> Diskon pelanggan <span class="text-white/30">(opsional)</span></summary>
+        <div class="grid grid-cols-[110px_1fr] gap-2 mt-2">
+          <select id="d-kind" onchange="hitungTotal()"><option value="rp">Rp</option><option value="pct">%</option></select>
+          <input id="d-val" type="number" min="0" placeholder="0" oninput="hitungTotal()">
+        </div>
+      </details>
+    </div>
+
+    <div class="card p-4 space-y-1.5 text-sm" id="ringkas">
+      <div class="flex justify-between text-white/60"><span>Subtotal</span><span id="t-sub">Rp 0</span></div>
+      <div id="t-disc-row" class="hidden flex justify-between text-white/60"><span>Diskon pelanggan</span><span id="t-disc"></span></div>
+      <div class="flex justify-between font-extrabold text-lg pt-1.5 border-t border-white/8"><span id="t-bayar-label">Total bayar</span><span id="t-bayar">Rp 0</span></div>
+      <div id="t-consign-row" class="hidden pt-1.5 text-[12px] text-white/45 space-y-0.5">
+        <div class="flex justify-between"><span id="t-consign-label">Consignment 30% (untuk mitra)</span><span id="t-consign"></span></div>
+        <div class="flex justify-between"><span>Ditagih ke mitra</span><span id="t-tagih" class="text-white/70 font-semibold"></span></div>
+      </div>
+      <p class="text-[11px] text-white/30 pt-1">Perkiraan. Angka final dihitung server saat disimpan.</p>
+    </div>
+
+    <div class="fixed lg:static bottom-0 left-0 right-0 z-20 p-3 lg:p-0 bg-[#0e0e10]/95 lg:bg-transparent border-t border-white/8 lg:border-0">
+      <button id="btn-checkout" onclick="checkout()" disabled class="btn w-full py-4 bg-teal-500 hover:bg-teal-400 text-black text-base">Lanjut Bayar</button>
+    </div>
+  </aside>
+</main>
+
+<!-- ═══ MODAL: BAYAR ═══ -->
+<div id="m-bayar" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="card w-full sm:max-w-md rounded-b-none sm:rounded-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto">
+    <div>
+      <p class="text-xs text-white/45" id="b-kode"></p>
+      <p class="text-sm text-white/60 mt-1">Total yang dibayar</p>
+      <p id="b-total" class="text-4xl font-extrabold tracking-tight"></p>
+    </div>
+    <div class="grid grid-cols-3 gap-2" id="b-metode">
+      <button onclick="pilihMetode('Cash')" data-m="Cash" class="mtd btn py-4 border border-white/10 bg-white/4 text-sm"><i class="fa-solid fa-money-bill-wave block text-lg mb-1 text-teal-300"></i>Cash</button>
+      <button onclick="pilihMetode('QRIS')" data-m="QRIS" class="mtd btn py-4 border border-white/10 bg-white/4 text-sm"><i class="fa-solid fa-qrcode block text-lg mb-1 text-teal-300"></i>QRIS</button>
+      <button onclick="pilihMetode('Transfer BCA / Mandiri')" data-m="Transfer BCA / Mandiri" class="mtd btn py-4 border border-white/10 bg-white/4 text-sm"><i class="fa-solid fa-building-columns block text-lg mb-1 text-teal-300"></i>Transfer</button>
+    </div>
+    <div id="b-cash" class="hidden space-y-2">
+      <label class="block text-xs text-white/55">Uang diterima</label>
+      <input id="b-terima" type="number" min="0" placeholder="0" oninput="hitungKembalian()">
+      <div class="flex flex-wrap gap-1.5" id="b-cepat"></div>
+      <p class="text-sm">Kembalian: <b id="b-kembali">-</b></p>
+    </div>
+    <p id="b-note" class="hidden text-[12px] text-white/45"></p>
+    <button id="btn-lunas" onclick="konfirmasiBayar()" disabled class="btn w-full py-4 bg-teal-500 hover:bg-teal-400 text-black text-base">Tandai Lunas</button>
+    <button onclick="batalTransaksi()" class="btn w-full py-2.5 text-sm text-red-300/80 hover:text-red-300 bg-transparent">Pembeli tidak jadi, batalkan transaksi</button>
+  </div>
+</div>
+
+<!-- ═══ MODAL: SUKSES ═══ -->
+<div id="m-sukses" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="card w-full max-w-sm p-6 text-center space-y-3">
+    <div class="w-16 h-16 rounded-full bg-teal-500/15 border border-teal-400/30 flex items-center justify-center mx-auto"><i class="fa-solid fa-check text-3xl text-teal-300"></i></div>
+    <p class="text-lg font-extrabold">Lunas</p>
+    <div id="s-detail" class="text-sm text-white/60 space-y-0.5"></div>
+    <p id="s-status" class="text-[12px] text-amber-200/80"></p>
+    <a id="s-wa" target="_blank" rel="noopener" class="hidden btn block w-full py-3 bg-white/6 hover:bg-white/10 border border-white/10 text-sm"><i class="fa-brands fa-whatsapp mr-1.5"></i>Kirim ringkasan ke WA pembeli</a>
+    <button id="btn-berikut" onclick="pembeliBerikut()" class="btn w-full py-4 bg-teal-500 hover:bg-teal-400 text-black">Pembeli berikutnya</button>
+  </div>
+</div>
+
+<!-- ═══ MODAL: CARI MANUAL ═══ -->
+<div id="m-manual" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="card w-full sm:max-w-md rounded-b-none sm:rounded-2xl p-5 space-y-3">
+    <div class="flex items-center justify-between"><p class="font-bold">Cari manual</p><button onclick="tutup('m-manual')" class="text-white/40 hover:text-white text-xl">&times;</button></div>
+    <div><label class="block text-xs text-white/55 mb-1">Produk</label><select id="mn-produk" onchange="mnProduk()"></select></div>
+    <div class="grid grid-cols-3 gap-2">
+      <div><label class="block text-xs text-white/55 mb-1">Warna</label><select id="mn-warna" onchange="mnCascade('warna')"></select></div>
+      <div><label class="block text-xs text-white/55 mb-1">Variant</label><select id="mn-variant" onchange="mnCascade('variant')"></select></div>
+      <div><label class="block text-xs text-white/55 mb-1">Ukuran</label><select id="mn-size" onchange="mnCascade('size')"></select></div>
+    </div>
+    <p id="mn-info" class="text-[12px] text-white/45"></p>
+    <button id="btn-mn" onclick="mnTambah()" class="btn w-full py-3.5 bg-teal-500 hover:bg-teal-400 text-black">Tambah ke keranjang</button>
+  </div>
+</div>
+
+<!-- ═══ MODAL: BORDIR ═══ -->
+<div id="m-bordir" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="card w-full sm:max-w-md rounded-b-none sm:rounded-2xl p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
+    <div class="flex items-center justify-between"><p class="font-bold">Bordir <span id="bd-item" class="text-white/45 font-normal text-sm"></span></p><button onclick="tutup('m-bordir')" class="text-white/40 hover:text-white text-xl">&times;</button></div>
+    <p class="text-[11px] text-white/40">Bordir berlaku untuk 1 pcs. Kalau jumlahnya lebih dari 1, satu pcs dipisah jadi baris sendiri.</p>
+    <label class="flex items-center gap-2 text-sm font-semibold"><input id="bd-nama-on" type="checkbox" class="w-4 h-4 accent-teal-500" onchange="bdToggle()"> Bordir nama <span class="text-white/40 font-normal">Rp 20.000</span></label>
+    <div id="bd-nama" class="hidden space-y-2 pl-6">
+      <input id="bd-nama-text" type="text" maxlength="60" placeholder="Baris 1, mis. drg. Andi">
+      <input id="bd-nama-text2" type="text" maxlength="60" placeholder="Baris 2 (opsional), mis. Sp.KG">
+      <div class="grid grid-cols-2 gap-2"><select id="bd-nama-color"></select><select id="bd-nama-pos"></select></div>
+    </div>
+    <label class="flex items-center gap-2 text-sm font-semibold"><input id="bd-logo-on" type="checkbox" class="w-4 h-4 accent-teal-500" onchange="bdToggle()"> Bordir logo <span class="text-white/40 font-normal">Rp 30.000</span></label>
+    <div id="bd-logo" class="hidden space-y-2 pl-6">
+      <label class="btn block w-full py-2.5 text-center text-sm border border-dashed border-white/15 bg-transparent cursor-pointer"><i class="fa-solid fa-upload mr-1.5"></i><span id="bd-logo-label">Upload logo (opsional)</span><input id="bd-logo-file" type="file" accept="image/*" class="hidden" onchange="bdLogoFile(this)"></label>
+      <p class="text-[11px] text-white/35">Kosongkan kalau file logo dikirim lewat WA.</p>
+      <div class="grid grid-cols-2 gap-2"><select id="bd-logo-color"></select><select id="bd-logo-pos"></select></div>
+    </div>
+    <div class="flex gap-2 pt-1">
+      <button onclick="bdHapus()" id="bd-hapus" class="btn px-4 py-3 text-sm text-red-300/80 bg-white/4 border border-white/10">Hapus bordir</button>
+      <button onclick="bdSimpan()" class="btn flex-1 py-3 bg-teal-500 hover:bg-teal-400 text-black">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ MODAL: REKAP & TUTUP KASIR ═══ -->
+<div id="m-rekap" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="card w-full sm:max-w-lg rounded-b-none sm:rounded-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto">
+    <div class="flex items-center justify-between"><p class="font-bold">Rekap sesi</p><button onclick="tutup('m-rekap')" class="text-white/40 hover:text-white text-xl">&times;</button></div>
+    <div id="r-isi" class="space-y-3 text-sm"></div>
+    <div id="r-tutup" class="space-y-3 border-t border-white/8 pt-4">
+      <div id="r-cash-wrap">
+        <label class="block text-xs text-white/55 mb-1">Uang tunai yang ada di laci (dihitung)</label>
+        <input id="r-cash" type="number" min="0" placeholder="0" oninput="hitungSelisih()">
+        <p id="r-selisih" class="text-[12px] mt-1.5"></p>
+      </div>
+      <div><label class="block text-xs text-white/55 mb-1">Catatan <span class="text-white/30">(opsional)</span></label><input id="r-note" type="text" maxlength="500"></div>
+      <button id="btn-tutup" onclick="tutupKasir()" class="btn w-full py-3.5 bg-white text-black hover:bg-white/90">Tutup Kasir</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-24 lg:bottom-6 z-[60] px-4 py-3 rounded-xl text-sm font-medium opacity-0 pointer-events-none max-w-[90vw]"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════════════
+// KASIR POS (James, 2 Des 2026)
+// Halaman ini TIDAK punya jalur pesanan sendiri: setiap transaksi dibuat lewat
+// POST /api/orders (dengan pos_session_id) lalu PUT /confirm-payment, sama
+// seperti Kasir lengkap. Sesi di server menetapkan sumber order, mitra,
+// Consignment, nomor kwitansi, dan kurir "ambil langsung". Angka di layar ini
+// hanya perkiraan; total final selalu dari server.
+// ═══════════════════════════════════════════════════════════════════════════
+const API = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+    ? 'http://localhost:3000' : 'https://wearscrubs-backend-production.up.railway.app';
+const TOKEN = localStorage.getItem('ws_admin_token');
+if (!TOKEN) location.replace('login.html');
+const LS_SESI = 'ws_pos_session_id';
+const BORDIR_CATS = ['tops', 'gown', 'set', 'caps'];
+const HARGA_NAMA = 20000, HARGA_LOGO = 30000, CONSIGN_PCT = 30;
+const WARNA_BENANG = ['Putih','Hitam','Kuning','Pink','Navy','Terracotta','Biru','Abu-abu','Silver','Hijau','Toska','Merah','Ungu','Gold','Cream','Orange'];
+const POS_LABEL = { kanan: 'Kanan Dada', kiri: 'Kiri Dada', depan: 'Depan', belakang: 'Belakang', 'lengan-kiri': 'Lengan Kiri', punggung: 'Punggung' };
+
+const S = { sesi: null, produk: [], inv: {}, cart: [], seq: 0, order: null, metode: null, rekap: null, bdLine: null, bdLogo: null };
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const rp = (n) => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
+function toast(msg, err) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = 'fixed left-1/2 -translate-x-1/2 bottom-24 lg:bottom-6 z-[60] px-4 py-3 rounded-xl text-sm font-medium max-w-[90vw] '
+        + (err ? 'bg-red-500/95 text-white' : 'bg-teal-400 text-black');
+    t.style.opacity = '1';
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.opacity = '0'; }, err ? 4500 : 2200);
+}
+function tutup(id) { $(id).classList.add('hidden'); fokusScan(); }
+function buka(id) { $(id).classList.remove('hidden'); }
+
+async function api(path, opts = {}) {
+    const res = await fetch(API + path, {
+        ...opts,
+        headers: { 'Authorization': 'Bearer ' + TOKEN, ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) },
+    });
+    if (res.status === 401) { localStorage.removeItem('ws_admin_token'); location.replace('login.html'); throw new Error('Sesi login habis'); }
+    const text = await res.text();
+    let data; try { data = JSON.parse(text); } catch { data = { error: text }; }
+    if (!res.ok) { const e = new Error(data.error || ('Gagal (' + res.status + ')')); e.status = res.status; e.data = data; throw e; }
+    return data;
+}
+
+// Bunyi pendek: scan berhasil / gagal (tanpa file audio).
+let _ac = null;
+function beep(ok) {
+    try {
+        _ac = _ac || new (window.AudioContext || window.webkitAudioContext)();
+        const o = _ac.createOscillator(), g = _ac.createGain();
+        o.frequency.value = ok ? 1250 : 320; o.type = ok ? 'sine' : 'square';
+        g.gain.value = 0.08; o.connect(g); g.connect(_ac.destination);
+        o.start(); o.stop(_ac.currentTime + (ok ? 0.08 : 0.25));
+    } catch (e) {}
+}
+
+// ═══ SESI ═══════════════════════════════════════════════════════════════════
+const MODE_NAMA = { toko: 'Toko', event: 'Event', collab: 'Event Collab' };
+function labelSesi(s) {
+    if (!s) return 'Belum ada sesi';
+    return s.mode === 'collab' ? `Collab · ${s.partner_name} · ${s.event_name}`
+        : s.mode === 'event' ? `Event · ${s.event_name}` : 'Toko';
+}
+let _modeDipilih = null;
+function pilihMode(m) {
+    _modeDipilih = m;
+    document.querySelectorAll('.mode-btn').forEach(b => {
+        const on = b.dataset.mode === m;
+        b.classList.toggle('border-teal-400', on); b.classList.toggle('bg-teal-500/10', on);
+    });
+    $('f-mitra-wrap').classList.toggle('hidden', m !== 'collab');
+    $('f-incbordir-wrap').classList.toggle('hidden', m !== 'collab');
+    $('f-event-wrap').classList.toggle('hidden', m === 'toko');
+    $('btn-buka').disabled = false;
+}
+async function tampilkanLayarSesi() {
+    $('scr-jual').classList.add('hidden'); $('hdr-actions').classList.add('hidden');
+    $('scr-sesi').classList.remove('hidden');
+    $('hdr-sesi').textContent = 'Belum ada sesi';
+    try {
+        const d = await api('/api/pos/sessions');
+        $('f-mitra').innerHTML = '<option value="">Pilih mitra...</option>' + d.partners.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+        $('sesi-terbuka-wrap').classList.toggle('hidden', !d.open.length);
+        $('sesi-terbuka').innerHTML = d.open.map(s => `
+            <button onclick="gabung(${s.id})" class="btn w-full text-left p-3 bg-white/4 hover:bg-white/8 border border-white/10 flex items-center gap-3">
+              <i class="fa-solid ${s.mode === 'collab' ? 'fa-handshake' : s.mode === 'event' ? 'fa-tent' : 'fa-store'} text-teal-300"></i>
+              <span class="flex-1 min-w-0"><span class="block text-sm truncate">${esc(labelSesi(s))}</span>
+              <span class="block text-[11px] text-white/40 font-normal">Dibuka ${esc(s.opened_by || '')} · ${new Date(s.opened_at).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></span>
+              <span class="text-xs text-teal-300">Gabung</span>
+            </button>`).join('');
+    } catch (e) { toast(e.message, true); }
+}
+async function bukaSesi() {
+    const body = { mode: _modeDipilih };
+    if (_modeDipilih === 'collab') {
+        body.partner_id = parseInt($('f-mitra').value, 10);
+        if (!body.partner_id) return toast('Pilih mitra dulu', true);
+        body.consign_inc_bordir = $('f-incbordir').checked;
+    }
+    if (_modeDipilih !== 'toko') {
+        body.event_name = $('f-event').value.trim();
+        if (!body.event_name) return toast('Isi nama event dulu', true);
+    }
+    $('btn-buka').disabled = true;
+    try {
+        const s = await api('/api/pos/sessions', { method: 'POST', body: JSON.stringify(body) });
+        if (s.joined) toast('Sesi ini sudah dibuka tablet lain, kamu bergabung.');
+        masukSesi(s);
+    } catch (e) { toast(e.message, true); $('btn-buka').disabled = false; }
+}
+async function gabung(id) {
+    try { const d = await api(`/api/pos/sessions/${id}/rekap`); masukSesi(d.session); }
+    catch (e) { toast(e.message, true); }
+}
+function masukSesi(s) {
+    S.sesi = s;
+    try { localStorage.setItem(LS_SESI, String(s.id)); } catch (e) {}
+    $('hdr-sesi').textContent = labelSesi(s);
+    $('scr-sesi').classList.add('hidden'); $('scr-jual').classList.remove('hidden'); $('hdr-actions').classList.remove('hidden');
+    $('btn-checkout').textContent = s.mode === 'collab' ? 'Simpan & Selesai' : 'Lanjut Bayar';
+    $('t-bayar-label').textContent = s.mode === 'collab' ? 'Dibayar pembeli ke mitra' : 'Total bayar';
+    renderCart(); fokusScan();
+}
+function gantiSesi() {
+    if (S.cart.length && !confirm('Keranjang belum disimpan dan akan dikosongkan. Pindah sesi?')) return;
+    S.cart = []; S.sesi = null;
+    try { localStorage.removeItem(LS_SESI); } catch (e) {}
+    tampilkanLayarSesi();
+}
+
+// ═══ KATALOG & STOK ═════════════════════════════════════════════════════════
+async function muatProduk() {
+    try { S.produk = await api('/api/products'); } catch (e) { toast('Gagal memuat katalog: ' + e.message, true); S.produk = []; }
+}
+const produkById = (id) => S.produk.find(p => Number(p.id) === Number(id));
+async function invProduk(pid, segar) {
+    if (!S.inv[pid] || segar) S.inv[pid] = await api('/api/inventory/' + pid);
+    return S.inv[pid];
+}
+// Stok tersedia (fisik dikurangi tahanan pesanan lain) untuk satu varian.
+function stokVarian(pid, color, vt, size) {
+    const row = (S.inv[pid] || []).find(r => r.color === color && String(r.variant_type) === String(vt) && r.size === size);
+    return row ? Number(row.stock || 0) : 0;
+}
+// Mirror harga server: harga per variant -> diskon produk (per warna & variant).
+function hargaKatalog(p, color, vt) {
+    if (!p) return 0;
+    const dasar = (p.price_by_type && vt && p.price_by_type[vt] != null) ? Number(p.price_by_type[vt]) : Number(p.price || 0);
+    let potong = 0;
+    for (const d of (p.discounts || [])) {
+        if (d.is_active === false) continue;
+        const cs = Array.isArray(d.colors) ? d.colors : [], vs = Array.isArray(d.variants) ? d.variants : [];
+        if (cs.length && !cs.includes(color)) continue;
+        if (vs.length && !vs.includes(String(vt || 'null'))) continue;
+        const n = Number(d.value || 0); if (n <= 0) continue;
+        const x = d.kind === 'rp' ? Math.min(n, dasar) : Math.round(dasar * n / 100);
+        if (x > potong) potong = x;
+    }
+    return dasar - potong;
+}
+
+// ═══ SCAN ═══════════════════════════════════════════════════════════════════
+const BARCODE_RE = /^2\d{7}$/;
+let _antri = Promise.resolve();
+function fokusScan() {
+    const ae = document.activeElement;
+    if (ae && ['c-nama', 'c-hp', 'd-val'].includes(ae.id)) return;
+    if (!document.querySelector('.fixed.inset-0:not(.hidden)')) $('scan')?.focus();
+}
+function prosesScan(code) {
+    // Diantre: scan beruntun cepat tidak saling tabrak.
+    _antri = _antri.then(() => tambahDariKode(code)).catch(() => {});
+}
+async function tambahDariKode(code) {
+    code = String(code || '').trim();
+    if (!code) return;
+    if (!S.sesi) return;
+    try {
+        const b = await api('/api/inventory/barcode/' + encodeURIComponent(code));
+        const p = produkById(b.product_id);
+        if (!p) throw new Error(`Produk ${b.product_name} tidak ada di katalog aktif`);
+        await invProduk(b.product_id);
+        tambahBaris(p, b.color, b.variant_type, b.size);
+        beep(true);
+        $('scan-msg').innerHTML = `<span class="text-teal-300">${esc(b.product_name)} ${esc(b.color)} ${b.variant_type && b.variant_type !== 'null' ? esc(b.variant_type) + ' ' : ''}${esc(b.size)} ditambahkan</span>`;
+    } catch (e) {
+        beep(false);
+        $('scan-msg').innerHTML = `<span class="text-red-300">${esc(code)}: ${esc(e.message)}</span>`;
+    }
+}
+// Baris "polos" (tanpa bordir) dengan varian sama digabung: qty +1.
+function tambahBaris(p, color, vt, size) {
+    const sama = S.cart.find(l => !l.bordir && l.product_id === Number(p.id) && l.color === color && String(l.variant_type) === String(vt) && l.size === size);
+    if (sama) { sama.qty++; sama._flash = true; }
+    else S.cart.push({ key: ++S.seq, product_id: Number(p.id), name: p.name, category: p.category, color, variant_type: vt, size, qty: 1, bordir: null, _flash: true });
+    renderCart();
+}
+$('scan').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const v = e.target.value.trim(); e.target.value = '';
+    if (v) prosesScan(v);
+});
+// Scanner = keyboard yang mengetik sangat cepat lalu Enter. Kalau kursor sedang
+// di kotak nama/HP, 8 angka yang masuk secepat itu ditarik keluar dari kotaknya
+// dan diproses sebagai scan, supaya kasir tidak perlu memindah kursor dulu.
+const _buf = { keys: '', last: 0, start: 0 };
+document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && t.id === 'scan') return;
+    const now = performance.now();
+    if (/^\d$/.test(e.key)) {
+        if (now - _buf.last > 60) { _buf.keys = ''; _buf.start = now; }
+        _buf.keys += e.key; _buf.last = now;
+        return;
+    }
+    if (e.key === 'Enter' && BARCODE_RE.test(_buf.keys) && (now - _buf.start) < 400) {
+        e.preventDefault();
+        const code = _buf.keys; _buf.keys = '';
+        if (t && 'value' in t && typeof t.value === 'string' && t.value.endsWith(code)) t.value = t.value.slice(0, -code.length);
+        if (!document.querySelector('.fixed.inset-0:not(.hidden)')) prosesScan(code);
+        return;
+    }
+    _buf.keys = '';
+}, true);
+
+// ═══ KERANJANG ══════════════════════════════════════════════════════════════
+function hargaBaris(l) {
+    const p = produkById(l.product_id);
+    const bordir = l.bordir ? ((l.bordir.nama ? HARGA_NAMA : 0) + (l.bordir.logo ? HARGA_LOGO : 0)) : 0;
+    return { unit: hargaKatalog(p, l.color, l.variant_type) + bordir, bordir };
+}
+function renderCart() {
+    const box = $('cart');
+    // Total per varian (bisa tersebar di beberapa baris) untuk peringatan stok.
+    const perVarian = {};
+    for (const l of S.cart) { const k = `${l.product_id}|${l.color}|${l.variant_type}|${l.size}`; perVarian[k] = (perVarian[k] || 0) + l.qty; }
+    box.innerHTML = S.cart.map(l => {
+        const { unit } = hargaBaris(l);
+        const stok = stokVarian(l.product_id, l.color, l.variant_type, l.size);
+        const kurang = perVarian[`${l.product_id}|${l.color}|${l.variant_type}|${l.size}`] > stok;
+        const bisaBordir = BORDIR_CATS.includes(String(l.category || '').toLowerCase());
+        const bdText = l.bordir ? [l.bordir.nama ? 'Nama: ' + l.bordir.nama.text : '', l.bordir.logo ? 'Logo' : ''].filter(Boolean).join(' + ') : '';
+        return `
+        <div class="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 ${l._flash ? 'flash-ok' : ''}">
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-semibold truncate">${esc(l.name)}</p>
+            <p class="text-[12px] text-white/45">${esc(l.color)}${l.variant_type && l.variant_type !== 'null' ? ' · ' + esc(l.variant_type) : ''} · ${esc(l.size)} · ${rp(unit)}</p>
+            ${bdText ? `<p class="text-[12px] text-teal-300/90 truncate"><i class="fa-solid fa-pen-nib mr-1"></i>${esc(bdText)}</p>` : ''}
+            ${kurang ? `<p class="text-[11px] text-amber-300/90">Stok sistem tinggal ${stok}. Cek label, atau lanjut jadi Pre-Order.</p>` : ''}
+          </div>
+          <div class="flex items-center gap-2 sm:gap-3 justify-end">
+          ${bisaBordir ? `<button onclick="bukaBordir(${l.key})" class="w-10 h-10 rounded-xl ${l.bordir ? 'bg-teal-500/15 text-teal-300' : 'bg-white/5 text-white/45'} hover:bg-white/10" title="Bordir"><i class="fa-solid fa-pen-nib"></i></button>` : ''}
+          <div class="flex items-center bg-white/5 rounded-xl">
+            <button onclick="ubahQty(${l.key},-1)" class="w-10 h-10 text-white/60 hover:text-white"><i class="fa-solid ${l.qty === 1 ? 'fa-trash text-red-300/70' : 'fa-minus'} text-xs"></i></button>
+            <span class="w-7 text-center text-sm font-bold">${l.qty}</span>
+            <button onclick="ubahQty(${l.key},1)" ${l.bordir ? 'disabled title="Baris berbordir = 1 pcs"' : ''} class="w-10 h-10 text-white/60 hover:text-white disabled:opacity-25"><i class="fa-solid fa-plus text-xs"></i></button>
+          </div>
+          <p class="w-24 text-right text-sm font-bold">${rp(unit * l.qty)}</p>
+          </div>
+        </div>`;
+    }).join('');
+    S.cart.forEach(l => { delete l._flash; });
+    $('cart-empty').classList.toggle('hidden', S.cart.length > 0);
+    $('btn-kosongkan').classList.toggle('hidden', !S.cart.length);
+    const pcs = S.cart.reduce((t, l) => t + l.qty, 0);
+    $('cart-count').textContent = pcs ? `(${pcs} pcs)` : '';
+    hitungTotal();
+}
+function ubahQty(key, d) {
+    const l = S.cart.find(x => x.key === key); if (!l) return;
+    l.qty += d;
+    if (l.qty <= 0) S.cart = S.cart.filter(x => x.key !== key);
+    renderCart(); fokusScan();
+}
+function kosongkan() {
+    if (!confirm('Kosongkan keranjang?')) return;
+    S.cart = []; renderCart(); fokusScan();
+}
+// Perkiraan potongan: diskon pelanggan dulu, lalu Consignment dari sisanya
+// (urutan yang sama dengan server: hitungPotonganPos).
+function diskonPelanggan() {
+    const v = parseInt($('d-val').value, 10);
+    if (!Number.isInteger(v) || v <= 0) return null;
+    const kind = $('d-kind').value;
+    if (kind === 'pct' && v > 100) return null;
+    return { kind, value: v };
+}
+function hitungTotal() {
+    let sub = 0, bordir = 0;
+    for (const l of S.cart) { const h = hargaBaris(l); sub += h.unit * l.qty; bordir += h.bordir * l.qty; }
+    const d = diskonPelanggan();
+    const dAmt = !d ? 0 : d.kind === 'rp' ? Math.min(sub, d.value) : Math.round(sub * d.value / 100);
+    const bayar = sub - dAmt;
+    $('t-sub').textContent = rp(sub);
+    $('t-disc-row').classList.toggle('hidden', !dAmt);
+    $('t-disc').textContent = '- ' + rp(dAmt);
+    $('t-bayar').textContent = rp(bayar);
+    const collab = S.sesi && S.sesi.mode === 'collab';
+    $('t-consign-row').classList.toggle('hidden', !collab || !sub);
+    if (collab) {
+        const inc = S.sesi.consign_inc_bordir !== false;
+        const base = inc ? bayar : Math.max(0, bayar - bordir);
+        const c = Math.round(base * CONSIGN_PCT / 100);
+        $('t-consign-label').textContent = `Consignment ${CONSIGN_PCT}%${inc ? '' : ' (produk saja)'} untuk mitra`;
+        $('t-consign').textContent = '- ' + rp(c);
+        $('t-tagih').textContent = rp(bayar - c);
+    }
+    $('btn-checkout').disabled = !S.cart.length;
+}
+
+// ═══ CARI MANUAL ════════════════════════════════════════════════════════════
+function bukaPilihManual() {
+    if (!S.produk.length) return toast('Katalog belum termuat', true);
+    $('mn-produk').innerHTML = '<option value="">Pilih produk...</option>' + S.produk.slice().sort((a, b) => a.name.localeCompare(b.name))
+        .map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    ['mn-warna', 'mn-variant', 'mn-size'].forEach(id => { $(id).innerHTML = ''; $(id).disabled = true; });
+    $('mn-info').textContent = ''; $('btn-mn').disabled = true;
+    buka('m-manual');
+}
+async function mnProduk() {
+    const pid = parseInt($('mn-produk').value, 10); if (!pid) return;
+    try { await invProduk(pid, true); } catch (e) { return toast(e.message, true); }
+    const inv = S.inv[pid] || [];
+    isi('mn-warna', [...new Set(inv.map(r => r.color))]);
+    mnCascade('warna');
+}
+function isi(id, vals) {
+    $(id).innerHTML = vals.map(v => `<option value="${esc(v)}">${esc(v === 'null' ? '-' : v)}</option>`).join('');
+    $(id).disabled = !vals.length;
+}
+function mnCascade(level) {
+    const pid = parseInt($('mn-produk').value, 10); const inv = S.inv[pid] || [];
+    const w = $('mn-warna').value;
+    if (level === 'warna') { isi('mn-variant', [...new Set(inv.filter(r => r.color === w).map(r => String(r.variant_type)))]); level = 'variant'; }
+    const v = $('mn-variant').value;
+    if (level === 'variant') {
+        const urut = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', '3XL', '4XL', '5XL', 'All Size', 'One Size'];
+        const sizes = [...new Set(inv.filter(r => r.color === w && String(r.variant_type) === v).map(r => r.size))]
+            .sort((a, b) => (urut.indexOf(a) + 1 || 99) - (urut.indexOf(b) + 1 || 99));
+        isi('mn-size', sizes);
+    }
+    const s = $('mn-size').value;
+    const p = produkById(pid);
+    const stok = stokVarian(pid, w, v, s);
+    $('mn-info').textContent = s ? `${rp(hargaKatalog(p, w, v))} · stok tersedia ${stok}` : '';
+    $('btn-mn').disabled = !s;
+}
+function mnTambah() {
+    const pid = parseInt($('mn-produk').value, 10); const p = produkById(pid);
+    if (!p || !$('mn-size').value) return;
+    tambahBaris(p, $('mn-warna').value, $('mn-variant').value, $('mn-size').value);
+    tutup('m-manual');
+}
+
+// ═══ BORDIR ═════════════════════════════════════════════════════════════════
+function posList(cat, logo) {
+    if (String(cat).toLowerCase() === 'caps') return ['depan', 'belakang'];
+    return logo ? ['kanan', 'kiri', 'lengan-kiri', 'punggung'] : ['kanan', 'kiri'];
+}
+function bukaBordir(key) {
+    const l = S.cart.find(x => x.key === key); if (!l) return;
+    S.bdLine = key; S.bdLogo = l.bordir && l.bordir.logo ? l.bordir.logo.data : null;
+    $('bd-item').textContent = `${l.name} ${l.color} ${l.size}`;
+    const warna = '<option value="">Warna benang...</option>' + WARNA_BENANG.map(c => `<option>${c}</option>`).join('');
+    $('bd-nama-color').innerHTML = warna;
+    $('bd-logo-color').innerHTML = warna + '<option value="Multi warna">Multi warna (bawaan logo)</option>';
+    $('bd-nama-pos').innerHTML = posList(l.category).map(p => `<option value="${p}">Posisi: ${POS_LABEL[p]}</option>`).join('');
+    $('bd-logo-pos').innerHTML = posList(l.category, true).map(p => `<option value="${p}">Posisi: ${POS_LABEL[p]}</option>`).join('');
+    const b = l.bordir || {};
+    $('bd-nama-on').checked = !!b.nama; $('bd-logo-on').checked = !!b.logo;
+    $('bd-nama-text').value = b.nama ? b.nama.text : ''; $('bd-nama-text2').value = b.nama ? (b.nama.text2 || '') : '';
+    $('bd-nama-color').value = b.nama ? b.nama.color : ''; $('bd-nama-pos').value = b.nama ? b.nama.pos : posList(l.category)[0];
+    $('bd-logo-color').value = b.logo ? b.logo.color : ''; $('bd-logo-pos').value = b.logo ? b.logo.pos : posList(l.category)[1];
+    $('bd-logo-label').textContent = S.bdLogo ? 'Logo sudah dipilih (ganti)' : 'Upload logo (opsional)';
+    $('bd-hapus').classList.toggle('hidden', !l.bordir);
+    bdToggle(); buka('m-bordir');
+}
+function bdToggle() {
+    $('bd-nama').classList.toggle('hidden', !$('bd-nama-on').checked);
+    $('bd-logo').classList.toggle('hidden', !$('bd-logo-on').checked);
+}
+function bdLogoFile(input) {
+    const f = input.files[0]; if (!f) return;
+    if (f.size > 1.5 * 1024 * 1024) { input.value = ''; return toast('File logo terlalu besar (lebih dari 1,5 MB). Kirim lewat WA saja.', true); }
+    const r = new FileReader();
+    r.onload = (e) => { S.bdLogo = e.target.result; $('bd-logo-label').textContent = 'Logo sudah dipilih (ganti)'; };
+    r.readAsDataURL(f);
+}
+function bdSimpan() {
+    const l = S.cart.find(x => x.key === S.bdLine); if (!l) return tutup('m-bordir');
+    const nOn = $('bd-nama-on').checked, gOn = $('bd-logo-on').checked;
+    if (!nOn && !gOn) return bdHapus();
+    const bd = {};
+    if (nOn) {
+        const t = $('bd-nama-text').value.trim();
+        if (!t) return toast('Isi teks nama bordir', true);
+        bd.nama = { text: t, text2: $('bd-nama-text2').value.trim(), color: $('bd-nama-color').value, pos: $('bd-nama-pos').value };
+    }
+    if (gOn) bd.logo = { color: $('bd-logo-color').value, pos: $('bd-logo-pos').value, data: S.bdLogo };
+    if (nOn && gOn && bd.nama.pos === bd.logo.pos) return toast('Posisi nama dan logo tidak boleh sama', true);
+    // Bordir = per pcs. Baris qty > 1 dipecah: 1 pcs berbordir, sisanya tetap polos.
+    if (!l.bordir && l.qty > 1) {
+        l.qty--;
+        S.cart.splice(S.cart.indexOf(l) + 1, 0, { ...l, key: ++S.seq, qty: 1, bordir: bd });
+    } else { l.bordir = bd; l.qty = 1; }
+    tutup('m-bordir'); renderCart();
+}
+function bdHapus() {
+    const l = S.cart.find(x => x.key === S.bdLine);
+    if (l) l.bordir = null;
+    tutup('m-bordir'); renderCart();
+}
+
+// ═══ CHECKOUT ═══════════════════════════════════════════════════════════════
+function bangunPayload() {
+    const items = [], emb = [];
+    for (const l of S.cart) {
+        const b = l.bordir || {};
+        items.push({ product_id: l.product_id, color: l.color, variant_type: l.variant_type || 'null', size: l.size, quantity: l.qty,
+            bordir_nama: !!b.nama, bordir_logo: !!b.logo, bordir_nama_price: HARGA_NAMA, bordir_logo_price: HARGA_LOGO, is_bonus: false });
+        const label = `${l.name} (${l.color}, ${l.size})`;
+        const vt = l.variant_type && l.variant_type !== 'null' ? l.variant_type : '';
+        if (b.nama) {
+            const e = { type: 'nama', item_label: label, value: b.nama.text, color: b.nama.color, position: b.nama.pos };
+            if (b.nama.text2) e.value_line2 = b.nama.text2;
+            if (vt) e.variant_type = vt;
+            emb.push(e);
+        }
+        if (b.logo) emb.push({ type: 'logo', item_label: label, value: b.logo.data || 'Logo dikirim via WA', color: b.logo.color, position: b.logo.pos, ...(vt ? { variant_type: vt } : {}) });
+    }
+    return {
+        pos_session_id: S.sesi.id,
+        customer_name: $('c-nama').value.trim(),
+        customer_phone: $('c-hp').value.trim(),
+        items, embroidery_details: emb.length ? emb : null,
+        pos_discount: diskonPelanggan(),
+        notes: '',
+    };
+}
+async function checkout() {
+    if (!S.cart.length) return;
+    const nama = $('c-nama').value.trim();
+    if (!nama) { toast('Isi nama pembeli dulu', true); $('c-nama').focus(); return; }
+    const btn = $('btn-checkout');
+    btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner spin"></i> Menyimpan...';
+    try {
+        const res = await api('/api/orders', { method: 'POST', body: JSON.stringify(bangunPayload()) });
+        S.order = { id: res.id, order_code: res.order_code, total: Number(res.total_amount ?? res.total ?? 0) };
+        // Total final dari server (bukan perkiraan layar).
+        const o = await api('/api/orders/' + res.id).catch(() => null);
+        if (o) S.order = { ...S.order, total: Number(o.total_amount || 0), receipt_no: o.receipt_no, gross: Number(o.total_amount || 0) + Number(o.discount_amount || 0) - Number(o.shipping_cost || 0), discount_label: o.discount_label, discount_amount: Number(o.discount_amount || 0) };
+        if (S.sesi.mode === 'collab') await konfirmasiBayar();      // uang ke mitra: langsung selesai
+        else bukaBayar();
+    } catch (e) {
+        toast(e.message, true);
+    } finally {
+        btn.disabled = !S.cart.length;
+        btn.textContent = S.sesi && S.sesi.mode === 'collab' ? 'Simpan & Selesai' : 'Lanjut Bayar';
+    }
+}
+
+// ═══ BAYAR ══════════════════════════════════════════════════════════════════
+function bukaBayar() {
+    S.metode = null;
+    $('b-kode').textContent = S.order.order_code + ' · ' + $('c-nama').value.trim();
+    $('b-total').textContent = rp(S.order.total);
+    document.querySelectorAll('.mtd').forEach(b => b.classList.remove('border-teal-400', 'bg-teal-500/10'));
+    $('b-cash').classList.add('hidden'); $('b-note').classList.add('hidden');
+    $('b-terima').value = ''; $('b-kembali').textContent = '-';
+    const t = S.order.total;
+    const cepat = [...new Set([t, Math.ceil(t / 50000) * 50000, Math.ceil(t / 100000) * 100000, Math.ceil(t / 100000) * 100000 + 100000])].filter(x => x >= t).slice(0, 4);
+    $('b-cepat').innerHTML = cepat.map(x => `<button onclick="$('b-terima').value=${x};hitungKembalian()" class="btn text-xs px-3 py-2 bg-white/6 border border-white/10">${x === t ? 'Uang pas' : rp(x)}</button>`).join('');
+    $('btn-lunas').disabled = true;
+    buka('m-bayar');
+}
+function pilihMetode(m) {
+    S.metode = m;
+    document.querySelectorAll('.mtd').forEach(b => { const on = b.dataset.m === m; b.classList.toggle('border-teal-400', on); b.classList.toggle('bg-teal-500/10', on); });
+    $('b-cash').classList.toggle('hidden', m !== 'Cash');
+    $('b-note').classList.toggle('hidden', m === 'Cash');
+    $('b-note').textContent = m === 'QRIS' ? 'Pastikan notifikasi QRIS masuk sebelum menekan Tandai Lunas.' : 'Pastikan transfer sudah masuk ke rekening sebelum menekan Tandai Lunas.';
+    $('btn-lunas').disabled = false;
+    if (m === 'Cash') setTimeout(() => $('b-terima').focus(), 50);
+}
+function hitungKembalian() {
+    const t = parseInt($('b-terima').value, 10);
+    if (!Number.isInteger(t)) { $('b-kembali').textContent = '-'; return; }
+    const k = t - S.order.total;
+    $('b-kembali').innerHTML = k < 0 ? `<span class="text-red-300">kurang ${rp(-k)}</span>` : rp(k);
+}
+async function konfirmasiBayar(poShortfall) {
+    const btn = $('btn-lunas');
+    btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner spin"></i> Menyimpan...';
+    try {
+        const body = {};
+        if (S.sesi.mode !== 'collab') body.payment_method = S.metode;
+        if (poShortfall) body.po_shortfall = '1';
+        const r = await api(`/api/orders/${S.order.id}/confirm-payment`, { method: 'PUT', body: JSON.stringify(body) });
+        $('m-bayar').classList.add('hidden');
+        tampilSukses(r.next_status);
+    } catch (e) {
+        if (e.status === 409 && e.data && Array.isArray(e.data.shortfall)) {
+            const daftar = e.data.shortfall.map(s => `- ${(produkById(s.product_id) || {}).name || 'Produk'} ${s.color || ''} ${s.size || ''}: stok ${s.stock ?? 0}, dibutuhkan ${s.needed ?? ''}`).join('\n');
+            if (confirm('Stok di sistem tidak cukup:\n\n' + daftar + '\n\nKemungkinan label salah tempel atau stok belum diinput. Lanjutkan dengan menjadikan kekurangannya Pre-Order?')) {
+                return konfirmasiBayar(true);
+            }
+            if (S.sesi.mode === 'collab') bukaBayarCollabGagal();
+        } else {
+            toast(e.message, true);
+            if (S.sesi.mode === 'collab') bukaBayarCollabGagal();
+        }
+    } finally {
+        btn.disabled = !S.metode; btn.textContent = 'Tandai Lunas';
+    }
+}
+// Collab yang gagal dikonfirmasi: tampilkan layar bayar supaya bisa dicoba lagi
+// atau dibatalkan, bukan menggantung diam-diam.
+function bukaBayarCollabGagal() {
+    $('b-kode').textContent = S.order.order_code + ' · belum selesai';
+    $('b-total').textContent = rp(S.order.total);
+    $('b-metode').classList.add('hidden'); $('b-cash').classList.add('hidden');
+    $('b-note').classList.remove('hidden'); $('b-note').textContent = 'Pesanan tersimpan tapi belum ditandai selesai. Coba lagi, atau batalkan.';
+    S.metode = POS_COLLAB; $('btn-lunas').disabled = false;
+    buka('m-bayar');
+}
+const POS_COLLAB = 'Bayar ke Mitra';
+async function batalTransaksi() {
+    if (!S.order) return tutup('m-bayar');
+    if (!confirm('Batalkan transaksi ' + S.order.order_code + '? Keranjang tetap ada kalau mau diulang.')) return;
+    try {
+        await api(`/api/pos/orders/${S.order.id}/void`, { method: 'POST', body: '{}' });
+        toast('Transaksi dibatalkan');
+        S.order = null; $('b-metode').classList.remove('hidden');
+        tutup('m-bayar');
+    } catch (e) { toast(e.message, true); }
+}
+function tampilSukses(nextStatus) {
+    const nama = $('c-nama').value.trim(), hp = $('c-hp').value.trim();
+    const collab = S.sesi.mode === 'collab';
+    const dibayar = collab ? (S.order.gross - pelangganSaja()) : S.order.total;
+    $('s-detail').innerHTML = `<p class="font-mono text-white/80">${esc(S.order.order_code)}</p>`
+        + (S.order.receipt_no ? `<p>Kwitansi <b class="text-white">${esc(S.order.receipt_no)}</b></p>` : '')
+        + `<p>${esc(nama)}</p><p class="text-2xl font-extrabold text-white pt-1">${rp(dibayar)}</p>`
+        + `<p>${collab ? 'Dibayar ke mitra' : esc(S.metode)}</p>`;
+    $('s-status').textContent = nextStatus === 'bordir' ? 'Ada bordir: pesanan masuk antrian bordir, barang diserahkan setelah dibordir.'
+        : nextStatus === 'confirmed' ? 'Ada barang Pre-Order: diserahkan setelah barangnya datang.' : '';
+    const wa = $('s-wa');
+    if (hp) {
+        let no = hp.replace(/\D/g, ''); if (no.startsWith('0')) no = '62' + no.slice(1); else if (no.startsWith('8')) no = '62' + no;
+        const teks = `Halo ${nama}, terima kasih sudah belanja di Wearscrubs.\n\nNo. pesanan: ${S.order.order_code}\nTotal: ${rp(dibayar)}`
+            + (nextStatus === 'bordir' ? '\n\nBordir sedang kami proses, kami kabari jika sudah selesai.' : '');
+        wa.href = 'https://wa.me/' + no + '?text=' + encodeURIComponent(teks);
+        wa.classList.remove('hidden');
+    } else wa.classList.add('hidden');
+    buka('m-sukses');
+    setTimeout(() => $('btn-berikut').focus(), 50);
+    // Stok di layar disegarkan untuk produk yang baru terjual.
+    const pids = [...new Set(S.cart.map(l => l.product_id))];
+    pids.forEach(pid => invProduk(pid, true).catch(() => {}));
+}
+// Diskon pelanggan (tanpa Consignment) dari label + nominal tersimpan: bagian
+// yang benar-benar mengurangi bayaran pembeli ke mitra.
+function pelangganSaja() {
+    const total = S.order.discount_amount || 0;
+    if (!total) return 0;
+    const d = diskonPelanggan();
+    if (!d) return 0;
+    const g = S.order.gross;
+    return d.kind === 'rp' ? Math.min(g, d.value) : Math.round(g * d.value / 100);
+}
+function pembeliBerikut() {
+    S.cart = []; S.order = null; S.metode = null;
+    $('c-nama').value = ''; $('c-hp').value = ''; $('d-val').value = ''; $('disc-box').open = false;
+    $('b-metode').classList.remove('hidden');
+    $('m-sukses').classList.add('hidden');
+    renderCart();
+    $('c-nama').focus();
+}
+
+// ═══ REKAP & TUTUP ══════════════════════════════════════════════════════════
+async function bukaRekap() {
+    buka('m-rekap');
+    $('r-isi').innerHTML = '<p class="text-white/40"><i class="fa-solid fa-spinner spin"></i> Memuat...</p>';
+    try {
+        const d = await api(`/api/pos/sessions/${S.sesi.id}/rekap`);
+        S.rekap = d.rekap; const r = d.rekap;
+        const metode = Object.entries(r.per_metode);
+        const collab = S.sesi.mode === 'collab';
+        $('r-isi').innerHTML = `
+          <p class="text-white/50">${esc(labelSesi(d.session))}</p>
+          <div class="grid grid-cols-3 gap-2">
+            <div class="bg-white/4 rounded-xl p-3"><p class="text-[11px] text-white/45">Transaksi</p><p class="text-xl font-extrabold">${r.transaksi}</p></div>
+            <div class="bg-white/4 rounded-xl p-3"><p class="text-[11px] text-white/45">Pcs terjual</p><p class="text-xl font-extrabold">${r.pcs}</p></div>
+            <div class="bg-white/4 rounded-xl p-3"><p class="text-[11px] text-white/45">${collab ? 'Ditagih ke mitra' : 'Total'}</p><p class="text-base font-extrabold">${rp(r.total)}</p></div>
+          </div>
+          ${metode.length ? `<div class="bg-white/4 rounded-xl divide-y divide-white/6">${metode.map(([m, v]) =>
+              `<div class="flex justify-between px-3 py-2"><span>${esc(m)} <span class="text-white/40">(${v.transaksi})</span></span><b>${rp(v.total)}</b></div>`).join('')}</div>` : ''}
+          ${collab && r.consignment ? `<p class="text-[12px] text-white/45">Consignment untuk mitra: ${rp(r.consignment)}. Uang penjualan dipegang mitra dan ditagih lewat Tagihan Partner.</p>` : ''}
+          ${r.diskon_pelanggan ? `<p class="text-[12px] text-white/45">Diskon pelanggan: ${rp(r.diskon_pelanggan)}</p>` : ''}
+          ${r.belum_lunas.length ? `<div class="bg-amber-500/10 border border-amber-400/25 rounded-xl p-3 space-y-2">
+              <p class="text-amber-200 text-[13px] font-semibold">${r.belum_lunas.length} pesanan belum lunas</p>
+              ${r.belum_lunas.map(o => `<div class="flex items-center justify-between gap-2 text-[13px]"><span class="truncate">${esc(o.order_code)} · ${esc(o.customer_name)} · ${rp(o.total)}</span>
+                <button onclick="voidDariRekap(${o.id})" class="btn text-xs px-3 py-1.5 bg-white/6 border border-white/10 shrink-0">Batalkan</button></div>`).join('')}
+            </div>` : ''}
+          ${r.batal ? `<p class="text-[12px] text-white/35">${r.batal} transaksi dibatalkan.</p>` : ''}`;
+        $('r-cash-wrap').classList.toggle('hidden', collab);
+        $('r-cash').value = ''; hitungSelisih();
+    } catch (e) { $('r-isi').innerHTML = `<p class="text-red-300">${esc(e.message)}</p>`; }
+}
+function hitungSelisih() {
+    const harap = (S.rekap && S.rekap.per_metode.Cash) ? S.rekap.per_metode.Cash.total : 0;
+    const v = parseInt($('r-cash').value, 10);
+    if (!Number.isInteger(v)) { $('r-selisih').innerHTML = `<span class="text-white/45">Tunai yang seharusnya ada: <b class="text-white">${rp(harap)}</b> (di luar modal kembalian awal)</span>`; return; }
+    const s = v - harap;
+    $('r-selisih').innerHTML = s === 0 ? '<span class="text-teal-300">Cocok dengan penjualan tunai.</span>'
+        : `<span class="${s < 0 ? 'text-red-300' : 'text-amber-200'}">Selisih ${s < 0 ? 'kurang' : 'lebih'} ${rp(Math.abs(s))} dari penjualan tunai ${rp(harap)}.</span>`;
+}
+async function voidDariRekap(id) {
+    if (!confirm('Batalkan pesanan ini?')) return;
+    try { await api(`/api/pos/orders/${id}/void`, { method: 'POST', body: '{}' }); toast('Dibatalkan'); bukaRekap(); }
+    catch (e) { toast(e.message, true); }
+}
+async function tutupKasir() {
+    if (!confirm('Tutup kasir untuk sesi ini? Setelah ditutup, sesi tidak bisa dipakai jualan lagi.')) return;
+    const body = { closing_note: $('r-note').value.trim() };
+    const c = parseInt($('r-cash').value, 10);
+    if (Number.isInteger(c)) body.closing_cash = c;
+    try {
+        await api(`/api/pos/sessions/${S.sesi.id}/close`, { method: 'POST', body: JSON.stringify(body) });
+        toast('Kasir ditutup');
+        $('m-rekap').classList.add('hidden');
+        S.sesi = null; S.cart = [];
+        try { localStorage.removeItem(LS_SESI); } catch (e) {}
+        tampilkanLayarSesi();
+    } catch (e) { toast(e.message, true); if (e.status === 409) bukaRekap(); }
+}
+
+// ═══ MULAI ══════════════════════════════════════════════════════════════════
+document.addEventListener('click', (e) => {
+    // Klik di area kosong mengembalikan kursor ke kotak scan.
+    if (!e.target.closest('input,select,textarea,button,a,label,summary,.fixed.inset-0')) fokusScan();
+});
+(async function init() {
+    await muatProduk();
+    let id = null; try { id = localStorage.getItem(LS_SESI); } catch (e) {}
+    if (id) {
+        try {
+            const d = await api(`/api/pos/sessions/${id}/rekap`);
+            if (!d.session.closed_at) return masukSesi(d.session);
+        } catch (e) {}
+        try { localStorage.removeItem(LS_SESI); } catch (e) {}
+    }
+    tampilkanLayarSesi();
+})();
+</script>
+</body>
+</html>

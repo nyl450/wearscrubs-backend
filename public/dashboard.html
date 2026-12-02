@@ -1008,6 +1008,9 @@
             <h2 class="text-base font-bold text-white">Kasir</h2>
             <p class="text-xs text-white/40 mt-0.5">Catat pesanan apa pun: walk-in toko, event/bazar, atau order via WhatsApp</p>
           </div>
+          <!-- Mode POS: jualan cepat di toko/event (nama + scan + bayar). Halaman
+               terpisah, tapi pesanannya tetap lewat jalur order yang sama. -->
+          <a href="pos.html" class="ml-auto shrink-0 text-xs px-4 py-2.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 font-bold border border-teal-400/25 flex items-center gap-2"><i class="fa-solid fa-barcode"></i> Mode POS</a>
         </div>
 
         <!-- Form Card -->
@@ -2488,6 +2491,7 @@
             <option value="Cash">Cash (Tunai)</option>
             <option value="Voucher">Voucher (promo partner)</option>
             <option value="Bonus/Free">Bonus / Free</option>
+            <option value="Bayar ke Mitra">Bayar ke Mitra (collab)</option>
           </select>
         </div>
         <div>
@@ -14078,8 +14082,14 @@ function buildOrderWaMessage(o) {
 
     // Instruksi pembayaran adaptif: Cash (lunas) / DP (transfer DP dulu) / normal (transfer penuh).
     let payInstruction;
-    if (o.payment_method === 'Cash') {
+    if (o.payment_method === 'Bayar ke Mitra') {
+        // Event collab (Mode POS): pembeli sudah membayar di stan mitra.
+        payInstruction = `\n\nPembayaran sudah dilakukan di stan event. Tidak ada pembayaran yang perlu dilakukan lagi. Terima kasih sudah berbelanja di Wearscrubs!`;
+    } else if (o.payment_method === 'Cash') {
         payInstruction = `\n\nPembayaran tunai (Cash) sudah kami terima. Terima kasih sudah berbelanja di Wearscrubs!`;
+    } else if (o.payment_status === 'paid' && !isDp) {
+        // Sudah lunas (mis. QRIS/transfer di kasir POS): jangan minta transfer lagi.
+        payInstruction = `\n\nPembayaran sudah kami terima. Terima kasih sudah berbelanja di Wearscrubs!`;
     } else if (o.payment_method === 'Voucher') {
         // Ditukar dengan voucher promo partner: jangan minta transfer ke pembeli.
         payInstruction = `\n\nPesanan ini ditukar dengan voucher promo. Tidak ada pembayaran yang perlu dilakukan. Terima kasih sudah berbelanja di Wearscrubs!`;
