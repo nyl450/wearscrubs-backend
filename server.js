@@ -614,6 +614,13 @@ async function initDB() {
     await dbRun(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_weight_kg INTEGER DEFAULT 0`);
     // Migrate weight to NUMERIC so decimal kg (e.g. 1.5) isn't truncated to int.
     await dbRun(`ALTER TABLE orders ALTER COLUMN shipping_weight_kg TYPE NUMERIC USING shipping_weight_kg::numeric`).catch(() => {});
+    // Ongkir yang DITANGGUNG Wearscrubs (subsidi), murni untuk dirinci di invoice.
+    // shipping_cost TETAP = ongkir yang ditagih ke pelanggan, jadi total & semua
+    // laporan tidak berubah. Ongkir penuh di invoice = shipping_cost + subsidi.
+    // Kasus WS-WA-20261202-9523: 13,5 kg Rp 633.000, Wearscrubs 5,5 kg Rp 233.000,
+    // pelanggan 8 kg Rp 400.000.
+    await dbRun(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_subsidy INTEGER DEFAULT 0`);
+    await dbRun(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_subsidy_weight_kg NUMERIC DEFAULT 0`);
     await dbRun(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS embroidery_details TEXT DEFAULT NULL`);
 
     // ── Order Items ───────────────────────────────────────────────────────────
@@ -7006,7 +7013,8 @@ app.put('/api/orders/:id/edit', requireMenu('orders','edit'), upload.none(), asy
             customer_name, customer_phone, customer_email, customer_address,
             shipping_city, shipping_courier, shipping_weight_kg,
             shipping_cost, payment_method,
-            order_source, billing_to, receipt_no, voucher_no, notes, invoice_notes, invoice_date
+            order_source, billing_to, receipt_no, voucher_no, notes, invoice_notes, invoice_date,
+            shipping_subsidy, shipping_subsidy_weight_kg
         } = req.body;
 
         const setClauses = [];
@@ -7080,6 +7088,21 @@ app.put('/api/orders/:id/edit', requireMenu('orders','edit'), upload.none(), asy
             setClauses.push(`shipping_cost = $${idx++}`); params.push(c);
             const newTotal = Number(order.total_amount) - Number(order.shipping_cost) + c;
             setClauses.push(`total_amount = $${idx++}`); params.push(newTotal);
+        }
+        // Ongkir ditanggung Wearscrubs: TIDAK menyentuh total (sudah tidak
+        // termasuk di shipping_cost). Hanya rincian invoice.
+        if (shipping_subsidy !== undefined) {
+            const s = parseInt(shipping_subsidy || 0);
+            if (!(s >= 0)) return res.status(400).json({ error: 'Ongkir ditanggung tidak valid' });
+            setClauses.push(`shipping_subsidy = $${idx++}`); params.push(s);
+        }
+        if (shipping_subsidy_weight_kg !== undefined) {
+            const w = parseFloat(shipping_subsidy_weight_kg || 0);
+            if (!(w >= 0)) return res.status(400).json({ error: 'Berat ditanggung tidak valid' });
+            const totalW = shipping_weight_kg !== undefined ? parseFloat(shipping_weight_kg) : Number(order.shipping_weight_kg || 0);
+            if (w > 0 && w > totalW)
+                return res.status(400).json({ error: 'Berat ditanggung Wearscrubs lebih besar dari berat total' });
+            setClauses.push(`shipping_subsidy_weight_kg = $${idx++}`); params.push(w);
         }
 
         // Order source — whitelist same as POST (admin-only sources). 'website' tetap allowed

@@ -2483,6 +2483,22 @@
           <input type="number" id="edit-shipping-cost" min="0" />
         </div>
       </div>
+      <!-- Ongkir sebagian ditanggung Wearscrubs. "Ongkir (Rp)" di atas tetap =
+           yang DITAGIH ke pelanggan; kolom ini cuma untuk rincian invoice. -->
+      <div class="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+        <p class="text-[11px] text-white/60 mb-2">Ongkir ditanggung Wearscrubs <span class="text-white/35">(opsional, kosongkan kalau tidak ada)</span></p>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-[11px] text-white/60 mb-1 block">Berat ditanggung (kg)</label>
+            <input type="number" id="edit-shipping-subsidy-weight" step="0.1" min="0" placeholder="0" />
+          </div>
+          <div>
+            <label class="text-[11px] text-white/60 mb-1 block">Ongkir ditanggung (Rp)</label>
+            <input type="number" id="edit-shipping-subsidy" min="0" placeholder="0" />
+          </div>
+        </div>
+        <p id="edit-shipping-subsidy-preview" class="hidden text-[11px] text-amber-300/90 mt-2 leading-relaxed"></p>
+      </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label class="text-[11px] text-white/60 mb-1 block">Metode Pembayaran</label>
@@ -9482,8 +9498,33 @@ function openEditOrderModal() {
             document.getElementById('edit-total-preview').classList.add('hidden');
         }
     };
-    document.getElementById('edit-shipping-cost').oninput = updatePreview;
+    document.getElementById('edit-shipping-cost').oninput = () => { updatePreview(); updateSubsidyPreview(); };
     updatePreview();
+
+    // Rincian ongkir ditanggung Wearscrubs — tampil persis seperti di invoice.
+    const subEl = document.getElementById('edit-shipping-subsidy');
+    const subWEl = document.getElementById('edit-shipping-subsidy-weight');
+    subEl.value = Number(o.shipping_subsidy || 0) || '';
+    subWEl.value = Number(o.shipping_subsidy_weight_kg || 0) || '';
+    const updateSubsidyPreview = () => {
+        const sub = parseInt(subEl.value || 0) || 0;
+        const subW = parseFloat(subWEl.value || 0) || 0;
+        const ditagih = parseInt(document.getElementById('edit-shipping-cost').value || 0) || 0;
+        const beratTotal = parseFloat(document.getElementById('edit-shipping-weight').value || 0) || 0;
+        const pv = document.getElementById('edit-shipping-subsidy-preview');
+        if (!(sub > 0)) { pv.classList.add('hidden'); return; }
+        const kg = (n) => n > 0 ? ' ' + String(n).replace('.', ',') + ' kg' : '';
+        const sisaW = Math.max(0, Math.round((beratTotal - subW) * 100) / 100);
+        pv.innerHTML = `Di invoice: Ongkir${kg(beratTotal)} Rp ${fmt(ditagih + sub)}<br>`
+            + `Ditanggung Wearscrubs${kg(subW)} -Rp ${fmt(sub)}<br>`
+            + `Ditagih ke pelanggan${kg(subW > 0 ? sisaW : 0)} <b>Rp ${fmt(ditagih)}</b>`
+            + (subW > beratTotal ? '<br><span class="text-red-400">Berat ditanggung lebih besar dari berat total</span>' : '');
+        pv.classList.remove('hidden');
+    };
+    subEl.oninput = updateSubsidyPreview;
+    subWEl.oninput = updateSubsidyPreview;
+    document.getElementById('edit-shipping-weight').oninput = updateSubsidyPreview;
+    updateSubsidyPreview();
 
     const modal = document.getElementById('edit-order-modal');
     modal.classList.remove('hidden'); modal.classList.add('flex');
@@ -9525,6 +9566,8 @@ async function submitEditOrder() {
             shipping_courier:    document.getElementById('edit-shipping-courier').value,
             shipping_weight_kg:  parseFloat(document.getElementById('edit-shipping-weight').value || 0),
             shipping_cost:       parseInt(document.getElementById('edit-shipping-cost').value || 0),
+            shipping_subsidy:    parseInt(document.getElementById('edit-shipping-subsidy').value || 0) || 0,
+            shipping_subsidy_weight_kg: parseFloat(document.getElementById('edit-shipping-subsidy-weight').value || 0) || 0,
             payment_method:      document.getElementById('edit-payment-method').value,
             order_source:        orderSource,
             billing_to:          billingTo,
@@ -14123,7 +14166,11 @@ function buildOrderWaMessage(o) {
         `*Detail Produk:*\n${itemLines}` +
         bordirLines + `\n\n` +
         `Ekspedisi: ${o.shipping_courier || '-'} (${o.shipping_weight_kg || '-'} kg)\n` +
-        `Ongkir: ${rp(o.shipping_cost)}\n` +
+        (Number(o.shipping_subsidy || 0) > 0
+            ? `Ongkir${Number(o.shipping_weight_kg) ? ' ' + o.shipping_weight_kg + ' kg' : ''}: ${rp(Number(o.shipping_cost || 0) + Number(o.shipping_subsidy))}\n` +
+              `Ditanggung Wearscrubs${Number(o.shipping_subsidy_weight_kg) ? ' ' + o.shipping_subsidy_weight_kg + ' kg' : ''}: -${rp(o.shipping_subsidy)}\n` +
+              `Ongkir ditagih${Number(o.shipping_subsidy_weight_kg) && Number(o.shipping_weight_kg) > Number(o.shipping_subsidy_weight_kg) ? ' ' + (Math.round((o.shipping_weight_kg - o.shipping_subsidy_weight_kg) * 100) / 100) + ' kg' : ''}: ${rp(o.shipping_cost)}\n`
+            : `Ongkir: ${rp(o.shipping_cost)}\n`) +
         discountLine +
         `*TOTAL: ${rp(o.total_amount)}*` +
         dpBlock +
@@ -14385,6 +14432,12 @@ function generateInvoiceHTML(order, extraPhotos = [], bordirRefPhoto = null) {
     let totalBordirLogoQty = 0;
     let totalBordirNamaCost = 0;
     let totalBordirLogoCost = 0;
+    // Bordir di barang Free/Bonus tetap DIKERJAKAN, cuma tidak ditagih. Dihitung
+    // terpisah supaya pelanggan melihat jumlahnya ("10 bordir dibayar + 8 free")
+    // dan tidak bertanya kenapa bordir di invoice lebih sedikit dari nama yang
+    // mereka kirim.
+    let freeBordirNamaQty = 0;
+    let freeBordirLogoQty = 0;
     // Temporary order: item yang DIKEMBALIKAN customer tidak ditagih sama sekali —
     // jangan dirender di invoice. Kalau ikut, Subtotal jadi lebih besar dari Total
     // dan matematikanya tidak nyambung di mata customer (kasus WS-20260801-1420:
@@ -14406,6 +14459,9 @@ function generateInvoiceHTML(order, extraPhotos = [], bordirRefPhoto = null) {
             productSubtotal += basePrice * qty;
             if (item.bordir_nama) { totalBordirNamaQty += qty; totalBordirNamaCost += namaP * qty; }
             if (item.bordir_logo) { totalBordirLogoQty += qty; totalBordirLogoCost += logoP * qty; }
+        } else {
+            if (item.bordir_nama) freeBordirNamaQty += qty;
+            if (item.bordir_logo) freeBordirLogoQty += qty;
         }
 
         // Badge styles — inline-block + nowrap supaya multi-word badge (mis.
@@ -14447,6 +14503,10 @@ function generateInvoiceHTML(order, extraPhotos = [], bordirRefPhoto = null) {
         bordirLineRowsHTML += `<tr class="bordir-row"><td>↳ Embroidery Name / Text</td><td>${fmtRp(Math.round(totalBordirNamaCost / totalBordirNamaQty))}</td><td>${totalBordirNamaQty}</td><td>${fmtRp(totalBordirNamaCost)}</td></tr>`;
     if (totalBordirLogoQty > 0)
         bordirLineRowsHTML += `<tr class="bordir-row"><td>↳ Embroidery Logo</td><td>${fmtRp(Math.round(totalBordirLogoCost / totalBordirLogoQty))}</td><td>${totalBordirLogoQty}</td><td>${fmtRp(totalBordirLogoCost)}</td></tr>`;
+    if (freeBordirNamaQty > 0)
+        bordirLineRowsHTML += `<tr class="bordir-row"><td>↳ Embroidery Name / Text <span style="color:#92400e;font-weight:600;">(Free)</span></td><td>Free</td><td>${freeBordirNamaQty}</td><td>Rp 0</td></tr>`;
+    if (freeBordirLogoQty > 0)
+        bordirLineRowsHTML += `<tr class="bordir-row"><td>↳ Embroidery Logo <span style="color:#92400e;font-weight:600;">(Free)</span></td><td>Free</td><td>${freeBordirLogoQty}</td><td>Rp 0</td></tr>`;
     const shippingCost = order.shipping_cost || 0;
     const courier = order.shipping_courier || 'Courier';
     const shippingCity = order.shipping_city || '';
@@ -14487,7 +14547,17 @@ function generateInvoiceHTML(order, extraPhotos = [], bordirRefPhoto = null) {
         : '';
     const weightKg = order.shipping_weight_kg || 0;
     const weightLabel = weightKg > 0 ? ` · ${weightKg} kg` : '';
-    const ongkirRow = `<tr><td>Shipping ${courier}${shippingCity ? ' → ' + shippingCity : ''}${weightLabel}</td><td>-</td><td>-</td><td>${fmtRp(shippingCost)}</td></tr>`;
+    // Ongkir sebagian ditanggung Wearscrubs → dirinci 3 baris supaya pelanggan
+    // lihat ongkir penuh, bagian yang kami tanggung, dan yang mereka bayar.
+    // shipping_cost = yang ditagih (sudah masuk total), subsidi di luar total.
+    const shipSubsidy = Number(order.shipping_subsidy || 0);
+    const shipSubsidyW = Number(order.shipping_subsidy_weight_kg || 0);
+    const kgTxt = (n) => ` · ${Math.round(n * 100) / 100} kg`;
+    const ongkirRow = shipSubsidy > 0
+        ? `<tr><td>Shipping ${courier}${shippingCity ? ' → ' + shippingCity : ''}${weightLabel}</td><td>-</td><td>-</td><td>${fmtRp(shippingCost + shipSubsidy)}</td></tr>
+           <tr style="color:#16a34a;"><td>↳ Shipping covered by Wearscrubs${shipSubsidyW > 0 ? kgTxt(shipSubsidyW) : ''}</td><td>-</td><td>-</td><td style="font-weight:600;">-${fmtRp(shipSubsidy)}</td></tr>
+           <tr><td style="font-weight:600;">↳ Shipping charged to customer${shipSubsidyW > 0 && weightKg > shipSubsidyW ? kgTxt(weightKg - shipSubsidyW) : ''}</td><td>-</td><td>-</td><td style="font-weight:600;">${fmtRp(shippingCost)}</td></tr>`
+        : `<tr><td>Shipping ${courier}${shippingCity ? ' → ' + shippingCity : ''}${weightLabel}</td><td>-</td><td>-</td><td>${fmtRp(shippingCost)}</td></tr>`;
 
     const photosHTML = (extraPhotos && extraPhotos.length > 0)
         ? `<div class="invoice-photos"><div class="section-label">Product Reference</div><div class="photos-grid">${extraPhotos.map(s=>`<img loading="lazy" decoding="async" src="${s}" alt="Photo" />`).join('')}</div></div>`
