@@ -13162,7 +13162,12 @@ function waAddItem() {
             <div>
                 <label class="wa-field-label">Diskon Baris Ini <span class="wa-optional">(opsional, override diskon umum)</span></label>
                 <select id="wa-item-disc-${idx}" class="input-sm" onchange="waDiscManualToggle(this); waUpdateTotal()">
-                    <option value="">— Ikut diskon umum / tanpa diskon</option>
+                    <option value="">Ikut diskon umum</option>
+                    <!-- "none" sengaja bukan token diskon: parseDiscToken tidak
+                         mengenalinya -> potongan 0, DAN baris ini tidak ikut
+                         dikumpulkan ke diskon umum (kasus Luca berbayar di order
+                         bulk yang sebagian free, 2 Des 2026). -->
+                    <option value="none">Tanpa diskon (tidak ikut diskon umum)</option>
                     <option value="5-inc">Diskon 5% (produk + bordir)</option>
                     <option value="5-exc">Diskon 5% (produk saja)</option>
                     <option value="30-inc">Consignment 30% (produk + bordir)</option>
