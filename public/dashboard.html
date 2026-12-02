@@ -800,6 +800,12 @@
                     <i class="fa-solid fa-barcode"></i>
                     <span>Scan Barang Masuk</span>
                 </button>
+                <button id="inv-opscan-btn" onclick="openOpnameScan()"
+                    class="edit-action flex items-center gap-2 text-xs font-bold px-4 py-2 rounded-xl bg-sky-500/10 border border-sky-400/20 text-sky-300 hover:bg-sky-500/20 transition"
+                    title="Hitung stok fisik per produk dengan scan label, lalu cocokkan dengan sistem">
+                    <i class="fa-solid fa-list-check"></i>
+                    <span>Opname Scan</span>
+                </button>
                 <button id="inv-opname-btn" onclick="toggleOpnameMode()"
                     class="edit-action flex items-center gap-2 text-xs font-bold px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-white/70 hover:bg-white/10 transition"
                     title="Saat aktif: setiap perubahan stok dicatat dengan alasan 'Stock Opname Awal'">
@@ -3155,6 +3161,33 @@
                 </button>
             </div>
         </div>
+    </div>
+</div>
+
+<!-- ═══ OPNAME SCAN (sistem scan, Tahap 3) ═══════════════════════════════════
+     Hitung fisik per produk dengan scan. Hitungan tersimpan di server per scan
+     (bisa dua HP bersamaan, aman kalau halaman tertutup). Stok baru berubah
+     saat ADMIN menekan Terapkan. Lihat /api/stock-opname di server.js. -->
+<style>
+    /* Aturan mobile global memaksa .grid-cols-2 jadi 1 kolom; ringkasan opname
+       sengaja 2 kolom di HP supaya angka selisih kelihatan tanpa menggulir. */
+    .os-ringkas-grid { display: grid; gap: .5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (min-width: 640px) { .os-ringkas-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    #os-scan { border: 0 !important; background: transparent !important; padding: 0 !important; box-shadow: none !important; }
+</style>
+<div id="opscan-modal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-[1001] hidden items-center justify-center p-2 sm:p-4">
+    <div class="bg-darkcard border border-darkborder rounded-2xl w-full max-w-3xl max-h-[95vh] flex flex-col">
+        <div class="flex items-start justify-between gap-3 px-5 py-4 border-b border-darkborder">
+            <div class="min-w-0">
+                <h3 id="os-title" class="font-bold text-base">Opname Scan</h3>
+                <p id="os-sub" class="text-xs text-white/40 mt-0.5 leading-snug"></p>
+            </div>
+            <button onclick="closeOpnameScan()" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/10 text-white/60" aria-label="Tutup">
+                <i class="fa-solid fa-xmark text-sm"></i>
+            </button>
+        </div>
+        <div id="os-body" class="flex-1 overflow-y-auto min-h-[200px]"></div>
+        <div id="os-foot" class="border-t border-darkborder px-5 py-3 flex items-center gap-2 flex-wrap"></div>
     </div>
 </div>
 
@@ -7614,6 +7647,278 @@ async function submitScanMasuk() {
     } finally {
         if (!tersimpan) smHitung();
     }
+}
+
+// ── Opname Scan (sistem scan, Tahap 3) ─────────────────────────────────────────
+// Tiga layar dalam satu modal: daftar opname → pilih produk → hitung (scan).
+// Hitungan selalu ditulis ke server per scan; layar ini hanya menampilkan.
+const osState = { view: 'list', id: null, data: null, rows: [], hanyaSelisih: false, lastCode: null, produk: [], pilih: new Set(), cari: '' };
+let osAntre = Promise.resolve();
+const osAdmin = () => { try { return JSON.parse(localStorage.getItem('ws_admin_user') || '{}').role === 'admin'; } catch (e) { return false; } };
+const osJson = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+
+function openOpnameScan() {
+    const m = document.getElementById('opscan-modal');
+    m.classList.remove('hidden'); m.classList.add('flex');
+    osBukaDaftar();
+}
+function closeOpnameScan() {
+    const m = document.getElementById('opscan-modal');
+    m.classList.add('hidden'); m.classList.remove('flex');
+    osState.view = 'list'; osState.id = null;
+    if (typeof loadInventory === 'function') loadInventory();
+}
+function osHead(title, sub) {
+    document.getElementById('os-title').textContent = title;
+    document.getElementById('os-sub').innerHTML = sub || '';
+}
+const osTgl = (d) => d ? new Date(d).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-';
+
+// ── Layar 1: daftar opname ──
+async function osBukaDaftar() {
+    osState.view = 'list';
+    osHead('Opname Scan', 'Hitung stok fisik per produk dengan scan label, lalu cocokkan dengan sistem.');
+    const body = document.getElementById('os-body');
+    body.innerHTML = '<div class="p-8 text-center text-white/30 text-sm"><i class="fa-solid fa-spinner spin"></i></div>';
+    document.getElementById('os-foot').innerHTML = `<span class="flex-1"></span>
+        <button onclick="osBukaPilih()" class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold flex items-center gap-2"><i class="fa-solid fa-plus"></i> Mulai opname baru</button>`;
+    try {
+        const d = await apiFetch('/api/stock-opname');
+        if (!d) return;
+        const kartu = (o, buka) => `<button onclick="osBukaHitung(${o.id})" class="w-full text-left rounded-xl border ${buka ? 'border-sky-400/30 bg-sky-500/[0.06] hover:bg-sky-500/10' : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'} px-4 py-3">
+            <div class="flex items-center gap-2">
+                <span class="text-sm font-bold">#${o.id}</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${o.status === 'open' ? 'bg-sky-500/20 text-sky-200' : o.status === 'applied' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/10 text-white/50'}">${o.status === 'open' ? 'SEDANG DIHITUNG' : o.status === 'applied' ? 'DITERAPKAN' : 'DIBATALKAN'}</span>
+                <span class="text-[11px] text-white/40 ml-auto">${osTgl(o.status === 'open' ? o.created_at : o.closed_at)}</span>
+            </div>
+            <div class="text-sm mt-1 text-white/80">${esc(o.product_names.join(', '))}</div>
+            <div class="text-[11px] text-white/40 mt-0.5">oleh ${esc(o.created_by || '-')}${o.note ? ' · ' + esc(o.note) : ''}${o.closed_by && o.status !== 'open' ? ' · ditutup ' + esc(o.closed_by) : ''}</div>
+        </button>`;
+        body.innerHTML = `<div class="p-5 space-y-5">
+            <div><p class="text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Sedang dihitung</p>
+                <div class="space-y-2">${d.open.length ? d.open.map(o => kartu(o, true)).join('') : '<p class="text-sm text-white/30">Tidak ada. Tekan "Mulai opname baru".</p>'}</div></div>
+            ${d.selesai.length ? `<div><p class="text-[11px] font-bold text-white/50 uppercase tracking-wider mb-2">Riwayat</p><div class="space-y-2">${d.selesai.map(o => kartu(o, false)).join('')}</div></div>` : ''}
+            <div class="text-[11px] text-white/40 leading-relaxed rounded-xl bg-white/[0.03] border border-white/10 p-3">
+                <b class="text-white/60">Cara kerja:</b> pilih produk yang mau dihitung, lalu scan SEMUA potong produk itu yang ada di toko/gudang, termasuk barang pesanan yang sudah dikemas tapi belum dikirim (sistem memperhitungkannya sendiri). Ukuran/warna yang tidak ter-scan dianggap habis. Stok baru berubah setelah admin menekan <b>Terapkan</b>.
+            </div></div>`;
+    } catch (e) { body.innerHTML = `<p class="p-5 text-sm text-red-300">${esc(e.message)}</p>`; }
+}
+
+// ── Layar 2: pilih produk ──
+async function osBukaPilih() {
+    osState.view = 'pilih'; osState.pilih = new Set(); osState.cari = '';
+    osHead('Mulai opname baru', 'Pilih produk yang akan dihitung hari ini. Bisa dicicil: produk lain dihitung di opname berikutnya.');
+    const body = document.getElementById('os-body');
+    body.innerHTML = '<div class="p-8 text-center text-white/30 text-sm"><i class="fa-solid fa-spinner spin"></i></div>';
+    document.getElementById('os-foot').innerHTML = `<button onclick="osBukaDaftar()" class="px-4 py-2.5 rounded-xl border border-white/10 text-sm text-white/60 hover:bg-white/5">Kembali</button>
+        <input id="os-note" type="text" maxlength="200" placeholder="Catatan (opsional), mis. rak toko" class="!py-2.5 flex-1 min-w-[160px] text-sm">
+        <button id="os-mulai" onclick="osMulai()" disabled class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-sm font-bold">Mulai hitung</button>`;
+    try {
+        const rows = await apiFetch('/api/inventory/barcodes');
+        if (!rows) return;
+        const per = new Map();
+        for (const r of rows) {
+            if (!per.has(r.product_id)) per.set(r.product_id, { id: r.product_id, name: r.product_name, category: r.category, varian: 0, stok: 0 });
+            const p = per.get(r.product_id); p.varian++; p.stok += Number(r.stock) || 0;
+        }
+        osState.produk = [...per.values()].sort((a, b) => a.name.localeCompare(b.name));
+        body.innerHTML = `<div class="p-5 space-y-3">
+            <input type="text" placeholder="Cari produk..." oninput="osState.cari=this.value.toLowerCase();osRenderPilih()" class="!py-2.5 w-full text-sm">
+            <div id="os-plist" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div></div>`;
+        osRenderPilih();
+    } catch (e) { body.innerHTML = `<p class="p-5 text-sm text-red-300">${esc(e.message)}</p>`; }
+}
+function osRenderPilih() {
+    const list = document.getElementById('os-plist');
+    if (!list) return;
+    const ps = osState.produk.filter(p => !osState.cari || p.name.toLowerCase().includes(osState.cari));
+    list.innerHTML = ps.map(p => `<label class="flex items-center gap-3 rounded-xl border ${osState.pilih.has(p.id) ? 'border-sky-400/40 bg-sky-500/10' : 'border-white/10 bg-white/[0.03]'} px-3 py-2.5 cursor-pointer">
+        <input type="checkbox" ${osState.pilih.has(p.id) ? 'checked' : ''} onchange="osTogglePilih(${p.id}, this.checked)" class="w-4 h-4 accent-sky-400">
+        <span class="min-w-0 flex-1"><span class="block text-sm font-semibold truncate">${esc(p.name)}</span>
+        <span class="block text-[11px] text-white/40">${p.varian} varian · stok sistem ${fmt(p.stok)} pcs</span></span></label>`).join('')
+        || '<p class="text-sm text-white/30">Tidak ada produk yang cocok.</p>';
+    const btn = document.getElementById('os-mulai');
+    if (btn) { btn.disabled = !osState.pilih.size; btn.textContent = osState.pilih.size ? `Mulai hitung (${osState.pilih.size} produk)` : 'Mulai hitung'; }
+}
+function osTogglePilih(id, on) { if (on) osState.pilih.add(id); else osState.pilih.delete(id); osRenderPilih(); }
+async function osMulai() {
+    const btn = document.getElementById('os-mulai'); btn.disabled = true;
+    try {
+        const d = await apiFetch('/api/stock-opname', osJson('POST', { product_ids: [...osState.pilih], note: document.getElementById('os-note').value.trim() }));
+        if (d) osBukaHitung(d.id);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+
+// ── Layar 3: hitung ──
+async function osBukaHitung(id) {
+    osState.view = 'hitung'; osState.id = id; osState.lastCode = null;
+    const body = document.getElementById('os-body');
+    body.innerHTML = '<div class="p-8 text-center text-white/30 text-sm"><i class="fa-solid fa-spinner spin"></i></div>';
+    document.getElementById('os-foot').innerHTML = '';
+    try {
+        const d = await apiFetch('/api/stock-opname/' + id);
+        if (!d) return;
+        osState.data = d; osState.rows = d.rows || [];
+        osRenderHitung();
+    } catch (e) { body.innerHTML = `<p class="p-5 text-sm text-red-300">${esc(e.message)}</p>`; }
+}
+
+function osRenderHitung() {
+    const d = osState.data, o = d.opname, buka = o.status === 'open';
+    osHead(`Opname #${o.id}: ${o.product_names.join(', ')}`,
+        `${buka ? 'Mulai' : (o.status === 'applied' ? 'Diterapkan' : 'Dibatalkan')} ${osTgl(buka ? o.created_at : o.closed_at)} oleh ${esc(buka ? o.created_by : o.closed_by)}${o.note ? ' · ' + esc(o.note) : ''}`);
+    const body = document.getElementById('os-body');
+    body.innerHTML = `<div class="p-5 space-y-3">
+        ${buka ? `<div class="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 focus-within:border-sky-400/50">
+            <i class="fa-solid fa-barcode text-white/40 shrink-0"></i>
+            <input id="os-scan" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Scan label satu per satu"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();osScan(this);}"
+                class="bg-transparent border-0 outline-none flex-1 min-w-0 text-sm font-mono tracking-wider" aria-label="Scan barcode opname">
+            <button onclick="osUndo()" id="os-undo" class="text-[11px] px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white/60 shrink-0" title="Kurangi 1 dari scan terakhir" aria-label="Batalkan scan terakhir"><i class="fa-solid fa-rotate-left"></i><span class="hidden sm:inline ml-1">Batalkan scan terakhir</span></button>
+        </div>
+        <p id="os-status" class="text-[12px] text-white/40 min-h-[18px]"></p>` : ''}
+        ${buka && d.gerak_sejak_mulai > 0 ? `<div class="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2"><i class="fa-solid fa-triangle-exclamation"></i> Ada ${d.gerak_sejak_mulai} pergerakan stok produk ini sejak opname dimulai (terjual / barang masuk). Pastikan barang yang terjual setelah di-scan tidak ikut terhitung.</div>` : ''}
+        <div id="os-ringkas"></div>
+        <label class="inline-flex items-center gap-2 text-xs text-white/60 cursor-pointer select-none">
+            <input type="checkbox" ${osState.hanyaSelisih ? 'checked' : ''} onchange="osState.hanyaSelisih=this.checked;osRenderTabel()" class="accent-sky-400"> Tampilkan hanya yang selisih
+        </label>
+        <div id="os-tabel" class="space-y-4"></div>
+    </div>`;
+    const admin = osAdmin();
+    document.getElementById('os-foot').innerHTML = `<button onclick="osBukaDaftar()" class="px-4 py-2.5 rounded-xl border border-white/10 text-sm text-white/60 hover:bg-white/5">Daftar opname</button>
+        ${buka ? `<button onclick="osBatal()" class="px-4 py-2.5 rounded-xl border border-red-400/30 text-sm text-red-300 hover:bg-red-500/10">Batalkan opname</button>
+        <span class="flex-1"></span>
+        <button onclick="osBukaHitung(${o.id})" class="px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-white/70" title="Ambil hitungan terbaru (mis. dari HP lain)"><i class="fa-solid fa-rotate"></i></button>
+        ${admin ? `<button id="os-apply" onclick="osTerapkan()" class="px-4 py-2.5 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm font-bold flex items-center gap-2"><i class="fa-solid fa-check"></i> Terapkan ke stok</button>`
+                : '<span class="text-[11px] text-white/45">Selesai scan? Minta admin menekan Terapkan.</span>'}` : ''}`;
+    osRenderTabel();
+    if (buka) setTimeout(() => document.getElementById('os-scan')?.focus(), 50);
+}
+
+function osRenderRingkas() {
+    const rows = osState.rows;
+    const pcs = rows.reduce((s, r) => s + r.dihitung, 0);
+    const harapan = rows.reduce((s, r) => s + r.harapan, 0);
+    const lebih = rows.filter(r => r.selisih > 0), kurang = rows.filter(r => r.selisih < 0);
+    const el = document.getElementById('os-ringkas');
+    if (!el) return;
+    el.innerHTML = `<div class="os-ringkas-grid text-center">
+        <div class="rounded-xl bg-white/[0.04] border border-white/10 py-2"><div class="text-lg font-bold">${fmt(pcs)}</div><div class="text-[10px] text-white/40">pcs ter-scan</div></div>
+        <div class="rounded-xl bg-white/[0.04] border border-white/10 py-2"><div class="text-lg font-bold">${fmt(harapan)}</div><div class="text-[10px] text-white/40">seharusnya ada</div></div>
+        <div class="rounded-xl bg-emerald-500/[0.06] border border-emerald-400/20 py-2"><div class="text-lg font-bold text-emerald-300">+${fmt(lebih.reduce((s, r) => s + r.selisih, 0))}</div><div class="text-[10px] text-white/40">lebih (${lebih.length} varian)</div></div>
+        <div class="rounded-xl bg-red-500/[0.06] border border-red-400/20 py-2"><div class="text-lg font-bold text-red-300">${fmt(kurang.reduce((s, r) => s + r.selisih, 0))}</div><div class="text-[10px] text-white/40">kurang (${kurang.length} varian)</div></div>
+    </div>`;
+}
+
+function osRenderTabel() {
+    osRenderRingkas();
+    const buka = osState.data.opname.status === 'open';
+    const el = document.getElementById('os-tabel');
+    if (!el) return;
+    const grup = new Map();
+    osState.rows.forEach((r, i) => {
+        if (osState.hanyaSelisih && r.selisih === 0) return;
+        if (!grup.has(r.product_name)) grup.set(r.product_name, []);
+        grup.get(r.product_name).push({ r, i });
+    });
+    if (!grup.size) { el.innerHTML = `<p class="text-sm text-white/35 text-center py-6">${osState.hanyaSelisih ? 'Tidak ada selisih. Semua cocok.' : 'Produk ini belum punya varian.'}</p>`; return; }
+    el.innerHTML = [...grup.entries()].map(([nama, list]) => `<div>
+        <p class="text-sm font-bold mb-1.5">${esc(nama)}</p>
+        <div class="overflow-x-auto rounded-xl border border-white/10">
+        <table class="w-full text-xs"><thead><tr class="bg-white/[0.04] text-white/45 text-[10px] uppercase tracking-wider">
+            <th class="text-left p-2">Varian</th><th class="p-2 text-right" title="Stok di sistem">Sistem</th>
+            <th class="p-2 text-right" title="Barang pesanan lunas yang belum dikirim, fisiknya masih ada">Pesanan</th>
+            <th class="p-2 text-right">Dihitung</th><th class="p-2 text-right">Selisih</th><th class="p-2 text-right" title="Stok sistem setelah diterapkan">Stok baru</th>
+        </tr></thead><tbody>${list.map(({ r, i }) => {
+            const c = resolveColor(r.color), vt = invVtypeLabel(r.variant_type);
+            const sel = r.selisih > 0 ? 'text-emerald-300' : r.selisih < 0 ? 'text-red-300' : 'text-white/30';
+            const pesananTitle = r.belum_kirim_detail.map(x => `${x.order_code} (${x.qty})`).join(', ');
+            return `<tr data-os="${i}" class="border-t border-white/5 ${r.selisih ? '' : 'opacity-70'}">
+                <td class="p-2"><span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full border border-white/20" style="background:${esc(c.hex || '#888')}"></span>${esc(c.label)}${vt ? ' · ' + esc(vt) : ''} · <b>${esc(r.size)}</b></span>
+                    ${r.kurang_untuk_pesanan ? `<div class="text-[10px] text-red-300 mt-0.5">Kurang ${r.kurang_untuk_pesanan} pcs untuk pesanan yang belum dikirim</div>` : ''}</td>
+                <td class="p-2 text-right">${r.stok_sistem}</td>
+                <td class="p-2 text-right ${r.belum_kirim ? 'text-amber-200 cursor-help' : 'text-white/25'}" title="${esc(pesananTitle)}">${r.belum_kirim || '-'}</td>
+                <td class="p-2 text-right">${buka ? `<input type="number" min="0" value="${r.dihitung}" onchange="osSetQty(${i}, this.value)" class="!py-0.5 !px-1.5 !w-14 text-right !text-xs" aria-label="Jumlah dihitung">` : r.dihitung}</td>
+                <td class="p-2 text-right font-bold ${sel}">${r.selisih > 0 ? '+' : ''}${r.selisih}</td>
+                <td class="p-2 text-right ${r.stok_baru !== r.stok_sistem ? 'font-bold' : 'text-white/40'}">${r.stok_baru}</td>
+            </tr>`;
+        }).join('')}</tbody></table></div></div>`).join('');
+}
+
+function osStatus(html, jenis) {
+    const el = document.getElementById('os-status');
+    if (!el) return;
+    el.className = 'text-[12px] min-h-[18px] ' + ({ ok: 'text-emerald-300', err: 'text-red-300' }[jenis] || 'text-white/40');
+    el.innerHTML = html;
+}
+function osTerapkanBaris(v) {
+    const r = osState.rows.find(x => x.product_id === v.product_id && x.size === v.size && x.color === v.color && x.variant_type === v.variant_type);
+    if (!r) return null;
+    r.dihitung = v.dihitung;
+    r.selisih = r.dihitung - r.harapan;
+    r.stok_baru = Math.max(0, r.dihitung - r.belum_kirim);
+    r.kurang_untuk_pesanan = r.dihitung < r.belum_kirim ? r.belum_kirim - r.dihitung : 0;
+    return r;
+}
+function osScan(inp) {
+    const code = (inp.value || '').trim();
+    inp.value = '';
+    if (!code) return;
+    osAntre = osAntre.then(() => osKirimScan(code, 1)).catch(e => console.warn('[opname scan]', e));
+}
+function osUndo() {
+    if (!osState.lastCode) { osStatus('Belum ada scan untuk dibatalkan.', 'info'); return; }
+    const code = osState.lastCode;
+    osAntre = osAntre.then(() => osKirimScan(code, -1)).catch(e => console.warn('[opname undo]', e));
+    document.getElementById('os-scan')?.focus();
+}
+async function osKirimScan(code, delta) {
+    try {
+        const v = await apiFetch(`/api/stock-opname/${osState.id}/scan`, osJson('POST', { code, delta }));
+        if (!v) return;
+        const r = osTerapkanBaris(v);
+        osState.lastCode = delta > 0 ? code : osState.lastCode;
+        kasirBunyi(true);
+        const vt = invVtypeLabel(v.variant_type);
+        osStatus(`<i class="fa-solid fa-circle-check"></i> ${delta < 0 ? 'Dibatalkan: ' : ''}${esc(v.product_name)} ${esc(resolveColor(v.color).label)}${vt ? ' ' + esc(vt) : ''} <b>${esc(v.size)}</b>: ${v.dihitung} pcs${r ? ` (seharusnya ${r.harapan})` : ''}`, 'ok');
+        osRenderTabel();
+        const i = osState.rows.indexOf(r);
+        const tr = document.querySelector(`[data-os="${i}"]`);
+        if (tr) { tr.style.background = 'rgba(56,189,248,.18)'; setTimeout(() => { tr.style.background = ''; }, 700); }
+    } catch (e) {
+        kasirBunyi(false);
+        osStatus(`<i class="fa-solid fa-circle-xmark"></i> <span class="font-mono">${esc(code)}</span>: ${esc(e.message)}`, 'err');
+    }
+}
+async function osSetQty(i, val) {
+    const r = osState.rows[i];
+    if (!r) return;
+    try {
+        const v = await apiFetch(`/api/stock-opname/${osState.id}/count`, osJson('PUT', {
+            product_id: r.product_id, size: r.size, color: r.color, variant_type: r.variant_type, qty: Math.max(0, parseInt(val, 10) || 0) }));
+        if (!v) return;
+        osTerapkanBaris(v);
+        osRenderTabel();
+    } catch (e) { toast(e.message, true); osRenderTabel(); }
+}
+async function osBatal() {
+    if (!confirm('Batalkan opname ini? Hitungan dibuang, stok tidak berubah.')) return;
+    try { await apiFetch(`/api/stock-opname/${osState.id}/cancel`, osJson('POST')); toast('Opname dibatalkan'); osBukaDaftar(); }
+    catch (e) { toast(e.message, true); }
+}
+async function osTerapkan() {
+    const ubah = osState.rows.filter(r => r.stok_baru !== r.stok_sistem);
+    const tak = osState.rows.filter(r => r.dihitung === 0 && r.stok_sistem > 0);
+    let pesan = `Terapkan hasil opname #${osState.id}?\n\n${ubah.length} varian akan dikoreksi.`;
+    if (tak.length) pesan += `\n\n${tak.length} varian TIDAK ter-scan sama sekali dan stoknya akan jadi 0. Yakin semuanya sudah dihitung?`;
+    if (!confirm(pesan)) return;
+    const btn = document.getElementById('os-apply'); if (btn) btn.disabled = true;
+    try {
+        const d = await apiFetch(`/api/stock-opname/${osState.id}/apply`, osJson('POST'));
+        if (!d) return;
+        toast(d.message + ' ✅');
+        osBukaHitung(osState.id);
+    } catch (e) { toast(e.message, true); if (btn) btn.disabled = false; }
 }
 
 // ── Reject → Normal Modal ──────────────────────────────────────────────────────

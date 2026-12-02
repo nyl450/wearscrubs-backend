@@ -1171,6 +1171,34 @@ async function initDB() {
         CONSTRAINT uq_variant_barcode UNIQUE (product_id, size, color, variant_type)
     )`);
 
+    // ── Stock opname pakai scan (sistem scan, Tahap 3) ────────────────────────
+    // Satu opname = sekumpulan PRODUK yang dihitung. Hitungan per varian
+    // disimpan di server per scan (bukan di browser) supaya dua HP bisa scan
+    // bersamaan dan tidak hilang kalau halaman tertutup. Stok BARU berubah saat
+    // admin menekan Terapkan.
+    await dbRun(`CREATE TABLE IF NOT EXISTS stock_opnames (
+        id SERIAL PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'open',
+        product_ids TEXT NOT NULL,
+        note TEXT,
+        created_by TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        closed_by TEXT,
+        closed_at TIMESTAMPTZ,
+        result TEXT
+    )`);
+    await dbRun(`CREATE TABLE IF NOT EXISTS stock_opname_counts (
+        opname_id INTEGER NOT NULL REFERENCES stock_opnames(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL,
+        size TEXT NOT NULL,
+        color TEXT NOT NULL,
+        variant_type TEXT NOT NULL,
+        qty INTEGER NOT NULL DEFAULT 0,
+        updated_by TEXT,
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (opname_id, product_id, size, color, variant_type)
+    )`);
+
     // ── RLS untuk tabel partner ───────────────────────────────────────────────
     // Pola yang sama dengan 14 tabel lain: RLS ON TANPA policy. Backend memakai
     // role `postgres` (BYPASSRLS) jadi tidak terpengaruh sama sekali; yang
@@ -4174,6 +4202,295 @@ app.post('/api/inventory/receive-scan', requireMenu('inventory','edit'), async (
         const terpenuhi = [...new Set(hasil.flatMap(h => h.fulfilled_pos))];
         res.json({ message: `${totalPcs} pcs dari ${hasil.length} varian masuk ke stok`,
                    total_pcs: totalPcs, lines: hasil, fulfilled_pos: terpenuhi });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ═══ STOCK OPNAME PAKAI SCAN (sistem scan, Tahap 3) ═══════════════════════════
+// Keputusan James (2 Des 2026):
+//  - per PRODUK: varian produk yang dipilih tapi tidak ter-scan dianggap 0;
+//    produk lain tidak disentuh.
+//  - barang pesanan LUNAS yang BELUM DIKIRIM ikut di-scan (fisiknya masih di
+//    rak, tapi stok sistemnya sudah dipotong saat konfirmasi bayar). Jadi:
+//        harapan fisik = stok sistem + belum dikirim
+//        stok baru     = hasil hitung - belum dikirim   (min 0)
+//  - hanya ADMIN yang menerapkan hasil.
+// Koreksi stok dicatat sebagai movement 'manual_set' bernote "[Stock Opname #id]"
+// supaya tidak perlu mengubah CHECK constraint movement_type, dan otomatis
+// masuk laci "Koreksi" di Riwayat stok.
+
+const opnameKey = (r) => `${r.product_id}|${r.size}|${r.color}|${r.variant_type}`;
+const opnameProductIds = (o) => { try { return JSON.parse(o.product_ids || '[]').map(Number); } catch { return []; } };
+
+// Barang yang stoknya SUDAH dipotong tapi fisiknya masih di gudang: pesanan
+// lunas yang belum dikirim. Tidak termasuk: PO yang belum terpenuhi (stoknya
+// belum dipotong), ukuran/produk custom (tidak pakai stok), baris yang sudah
+// dibawa pulang pembeli, dan Temporary Order (barangnya di tangan pelanggan).
+async function opnameBelumKirim(q, productIds) {
+    if (!productIds.length) return { map: new Map(), detail: new Map() };
+    const ph = productIds.map((_, i) => `$${i + 1}`).join(',');
+    const rows = (await q(
+        `SELECT oi.product_id, oi.size, oi.color, oi.variant_type, oi.quantity,
+                oi.is_po, oi.po_fulfilled, oi.is_custom_size, oi.is_custom_product, oi.picked_up_at,
+                o.order_code, o.order_status, o.picked_up_at AS order_picked_up_at
+           FROM order_items oi JOIN orders o ON o.id = oi.order_id
+          WHERE oi.product_id IN (${ph})
+            AND o.payment_status = 'paid'
+            AND o.order_status IN ('confirmed','bordir','packed')`, productIds));
+    const map = new Map(), detail = new Map();
+    for (const r of rows) {
+        if (r.is_custom_size || r.is_custom_product) continue;
+        if (r.is_po && !r.po_fulfilled) continue;
+        if (r.picked_up_at || r.order_picked_up_at) continue;
+        const k = opnameKey(r);
+        const n = Number(r.quantity) || 0;
+        map.set(k, (map.get(k) || 0) + n);
+        if (!detail.has(k)) detail.set(k, []);
+        detail.get(k).push({ order_code: r.order_code, qty: n, status: r.order_status });
+    }
+    return { map, detail };
+}
+
+// Susun tabel opname: tiap varian produk terpilih + hitungan + selisih.
+// `q(sql, params)` → rows, supaya bisa dipakai di dalam transaksi juga.
+async function susunOpname(q, opname) {
+    const ids = opnameProductIds(opname);
+    if (!ids.length) return [];
+    const ph = ids.map((_, i) => `$${i + 1}`).join(',');
+    const [inv, counts, kode, belum] = await Promise.all([
+        q(`SELECT i.product_id, i.size, i.color, i.variant_type, i.stock, p.name AS product_name
+             FROM inventory i JOIN products p ON p.id = i.product_id
+            WHERE i.product_id IN (${ph})
+            ORDER BY p.name, i.color, i.variant_type, i.size`, ids),
+        q(`SELECT product_id, size, color, variant_type, qty FROM stock_opname_counts WHERE opname_id = $1`, [opname.id]),
+        q(`SELECT code, product_id, size, color, variant_type FROM variant_barcodes WHERE product_id IN (${ph})`, ids),
+        opnameBelumKirim(q, ids),
+    ]);
+    const hitung = new Map(counts.map((c) => [opnameKey(c), Number(c.qty) || 0]));
+    const petaKode = new Map(kode.map((b) => [barcodeKey(b), b.code]));
+    return inv.map((r) => {
+        const k = opnameKey(r);
+        const stok = Number(r.stock) || 0;
+        const bk = belum.map.get(k) || 0;
+        const dihitung = hitung.get(k) || 0;
+        return {
+            product_id: r.product_id, product_name: r.product_name, size: r.size, color: r.color,
+            variant_type: r.variant_type, barcode: petaKode.get(barcodeKey(r)) || null,
+            stok_sistem: stok, belum_kirim: bk, belum_kirim_detail: belum.detail.get(k) || [],
+            harapan: stok + bk, dihitung, selisih: dihitung - (stok + bk),
+            stok_baru: Math.max(0, dihitung - bk),
+            // Hitungan lebih kecil dari barang pesanan yang belum dikirim: ada
+            // barang pesanan yang tidak ketemu. Stok tidak bisa minus, jadi 0,
+            // tapi admin perlu tahu.
+            kurang_untuk_pesanan: dihitung < bk ? bk - dihitung : 0,
+        };
+    });
+}
+
+const qPool = async (sql, params) => dbAll(sql, params);
+
+async function ambilOpname(id) {
+    const o = await dbGet('SELECT * FROM stock_opnames WHERE id = $1', [parseInt(id, 10) || 0]);
+    return o;
+}
+
+// GET /api/stock-opname — opname yang masih terbuka + 10 terakhir yang selesai.
+app.get('/api/stock-opname', requireMenu('inventory'), async (req, res) => {
+    try {
+        const rows = await dbAll(`SELECT id, status, product_ids, note, created_by, created_at, closed_by, closed_at
+                                    FROM stock_opnames ORDER BY id DESC LIMIT 30`);
+        const semuaId = [...new Set(rows.flatMap(opnameProductIds))];
+        let nama = new Map();
+        if (semuaId.length) {
+            const ph = semuaId.map((_, i) => `$${i + 1}`).join(',');
+            const ps = await dbAll(`SELECT id, name FROM products WHERE id IN (${ph})`, semuaId);
+            nama = new Map(ps.map((p) => [Number(p.id), p.name]));
+        }
+        const out = rows.map((r) => ({ ...r, product_ids: opnameProductIds(r),
+            product_names: opnameProductIds(r).map((id) => nama.get(id) || `#${id}`) }));
+        res.json({ open: out.filter((r) => r.status === 'open'),
+                   selesai: out.filter((r) => r.status !== 'open').slice(0, 10) });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/stock-opname — mulai opname. Body { product_ids: [..], note }.
+// Satu produk tidak boleh ada di dua opname terbuka sekaligus (hitungannya
+// akan saling menimpa saat diterapkan).
+app.post('/api/stock-opname', requireMenu('inventory','edit'), async (req, res) => {
+    try {
+        const ids = [...new Set((Array.isArray(req.body?.product_ids) ? req.body.product_ids : [])
+            .map((x) => parseInt(x, 10)).filter((x) => x > 0))];
+        if (!ids.length) return res.status(400).json({ error: 'Pilih minimal satu produk yang mau dihitung.' });
+        if (ids.length > 100) return res.status(400).json({ error: 'Maksimal 100 produk per opname.' });
+        const ph = ids.map((_, i) => `$${i + 1}`).join(',');
+        const ada = await dbAll(`SELECT id, name FROM products WHERE id IN (${ph})`, ids);
+        if (ada.length !== ids.length) return res.status(400).json({ error: 'Ada produk yang tidak ditemukan.' });
+        const terbuka = await dbAll(`SELECT id, product_ids FROM stock_opnames WHERE status = 'open'`);
+        for (const t of terbuka) {
+            const bentrok = opnameProductIds(t).filter((id) => ids.includes(id));
+            if (bentrok.length) {
+                const nm = ada.filter((p) => bentrok.includes(Number(p.id))).map((p) => p.name).join(', ');
+                return res.status(409).json({ error: `${nm} sedang dihitung di opname #${t.id}. Lanjutkan opname itu atau batalkan dulu.`, opname_id: t.id });
+            }
+        }
+        const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
+        const row = await dbGet(
+            `INSERT INTO stock_opnames (product_ids, note, created_by) VALUES ($1, $2, $3) RETURNING id`,
+            [JSON.stringify(ids), note || null, req.user.username]);
+        res.json({ id: row.id });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/stock-opname/:id — tabel hitungan + selisih.
+app.get('/api/stock-opname/:id', requireMenu('inventory'), async (req, res) => {
+    try {
+        const o = await ambilOpname(req.params.id);
+        if (!o) return res.status(404).json({ error: 'Opname tidak ditemukan' });
+        const ids = opnameProductIds(o);
+        let nama = [];
+        if (ids.length) {
+            const ph = ids.map((_, i) => `$${i + 1}`).join(',');
+            nama = (await dbAll(`SELECT id, name FROM products WHERE id IN (${ph})`, ids)).map((p) => p.name);
+        }
+        if (o.status !== 'open') {
+            let hasil = null; try { hasil = JSON.parse(o.result || 'null'); } catch {}
+            return res.json({ opname: { ...o, product_ids: ids, product_names: nama }, rows: hasil?.rows || [], hasil });
+        }
+        const rows = await susunOpname(qPool, o);
+        // Stok produk ini bergerak setelah opname dimulai (terjual, barang
+        // masuk)? Hitungan yang sudah di-scan bisa jadi tidak cocok lagi.
+        let gerak = 0;
+        if (ids.length) {
+            const ph = ids.map((_, i) => `$${i + 2}`).join(',');
+            const g = await dbGet(`SELECT COUNT(*)::int AS n FROM stock_movements
+                                    WHERE created_at > $1 AND product_id IN (${ph})`, [o.created_at, ...ids]);
+            gerak = Number(g?.n || 0);
+        }
+        res.json({ opname: { ...o, product_ids: ids, product_names: nama }, rows, gerak_sejak_mulai: gerak });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+async function ubahHitungan(o, v, { delta, set }, username) {
+    const k = [o.id, v.product_id, v.size, v.color, v.variant_type];
+    if (set !== undefined) {
+        await dbRun(`INSERT INTO stock_opname_counts (opname_id, product_id, size, color, variant_type, qty, updated_by, updated_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+                     ON CONFLICT (opname_id, product_id, size, color, variant_type)
+                     DO UPDATE SET qty = $6, updated_by = $7, updated_at = NOW()`, [...k, set, username]);
+    } else {
+        // Satu UPDATE atomik — dua HP scan barang yang sama bersamaan tetap
+        // terhitung dua.
+        await dbRun(`INSERT INTO stock_opname_counts (opname_id, product_id, size, color, variant_type, qty, updated_by, updated_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+                     ON CONFLICT (opname_id, product_id, size, color, variant_type)
+                     DO UPDATE SET qty = GREATEST(0, stock_opname_counts.qty + $8), updated_by = $7, updated_at = NOW()`,
+            [...k, Math.max(0, delta), username, delta]);
+    }
+    const r = await dbGet(`SELECT qty FROM stock_opname_counts
+                            WHERE opname_id=$1 AND product_id=$2 AND size=$3 AND color=$4 AND variant_type=$5`, k);
+    return Number(r?.qty || 0);
+}
+
+// POST /api/stock-opname/:id/scan — { code, delta } (delta default 1; -1 = batalkan scan terakhir).
+app.post('/api/stock-opname/:id/scan', requireMenu('inventory','edit'), async (req, res) => {
+    try {
+        const o = await ambilOpname(req.params.id);
+        if (!o) return res.status(404).json({ error: 'Opname tidak ditemukan' });
+        if (o.status !== 'open') return res.status(400).json({ error: 'Opname ini sudah ditutup.' });
+        const delta = req.body?.delta === undefined ? 1 : parseInt(req.body.delta, 10);
+        if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 999)
+            return res.status(400).json({ error: 'Jumlah tidak valid' });
+        const r = await bacaBarcode(req.body?.code);
+        if (r.error) return res.status(r.status).json({ error: r.error });
+        if (!opnameProductIds(o).includes(Number(r.data.product_id)))
+            return res.status(400).json({ error: `${r.data.product_name} bukan bagian opname ini. Sisihkan dulu, hitung di opname produknya.`, bukan_bagian: true });
+        const v = { product_id: r.data.product_id, size: r.data.size, color: r.data.color, variant_type: r.invVariantType };
+        const qty = await ubahHitungan(o, v, { delta }, req.user.username);
+        res.json({ ...v, code: r.data.code, product_name: r.data.product_name, dihitung: qty });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// PUT /api/stock-opname/:id/count — isi angka langsung (barang tanpa label /
+// koreksi salah scan). Body { product_id, size, color, variant_type, qty }.
+app.put('/api/stock-opname/:id/count', requireMenu('inventory','edit'), async (req, res) => {
+    try {
+        const o = await ambilOpname(req.params.id);
+        if (!o) return res.status(404).json({ error: 'Opname tidak ditemukan' });
+        if (o.status !== 'open') return res.status(400).json({ error: 'Opname ini sudah ditutup.' });
+        const { product_id, size, color, variant_type } = req.body || {};
+        const qty = parseInt(req.body?.qty, 10);
+        if (!Number.isInteger(qty) || qty < 0 || qty > 99999) return res.status(400).json({ error: 'Jumlah tidak valid' });
+        if (!opnameProductIds(o).includes(Number(product_id))) return res.status(400).json({ error: 'Produk ini bukan bagian opname ini.' });
+        const inv = await dbGet(`SELECT 1 FROM inventory WHERE product_id=$1 AND size=$2 AND color=$3 AND variant_type=$4`,
+            [product_id, size, color, variant_type]);
+        if (!inv) return res.status(400).json({ error: 'Varian tidak ditemukan di inventori.' });
+        const v = { product_id: Number(product_id), size, color, variant_type };
+        res.json({ ...v, dihitung: await ubahHitungan(o, v, { set: qty }, req.user.username) });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/stock-opname/:id/apply — ADMIN saja. Stok tiap varian produk
+// terpilih diset ke (hitungan - belum dikirim). Dihitung ulang DI DALAM
+// transaksi dengan baris inventori dikunci, jadi angka yang diterapkan adalah
+// angka saat itu, bukan angka di layar admin beberapa menit lalu.
+app.post('/api/stock-opname/:id/apply', requireAuth(), async (req, res) => {
+    try {
+        if (req.user.role !== 'admin') return res.status(403).json({ error: 'Hanya admin yang bisa menerapkan hasil opname.' });
+        const hasil = await withTransaction(async (client) => {
+            const q = async (sql, params) => (await client.query(sql, params)).rows;
+            const o = (await q('SELECT * FROM stock_opnames WHERE id = $1 FOR UPDATE', [parseInt(req.params.id, 10) || 0]))[0];
+            if (!o) { const e = new Error('Opname tidak ditemukan'); e.status = 404; throw e; }
+            if (o.status !== 'open') { const e = new Error('Opname ini sudah ditutup.'); e.status = 400; throw e; }
+            const ids = opnameProductIds(o);
+            if (ids.length) {
+                const ph = ids.map((_, i) => `$${i + 1}`).join(',');
+                await q(`SELECT stock FROM inventory WHERE product_id IN (${ph}) FOR UPDATE`, ids);
+            }
+            const rows = await susunOpname(q, o);
+            const diubah = [], terpenuhi = [];
+            for (const r of rows) {
+                if (r.stok_baru === r.stok_sistem) continue;
+                const v = { product_id: r.product_id, size: r.size, color: r.color, variant_type: r.variant_type };
+                await q(`UPDATE inventory SET stock = $5 WHERE product_id=$1 AND size=$2 AND color=$3 AND variant_type=$4`,
+                    [v.product_id, v.size, v.color, v.variant_type, r.stok_baru]);
+                const note = `[Stock Opname #${o.id}] dihitung ${r.dihitung}` +
+                    (r.belum_kirim ? `, ${r.belum_kirim} milik pesanan belum dikirim` : '');
+                await q(`INSERT INTO stock_movements
+                         (product_id, size, color, variant_type, movement_type, quantity_change, quantity_before, quantity_after, note, admin_user)
+                         VALUES ($1,$2,$3,$4,'manual_set',$5,$6,$7,$8,$9)`,
+                    [v.product_id, v.size, v.color, v.variant_type, r.stok_baru - r.stok_sistem, r.stok_sistem, r.stok_baru, note, req.user.username]);
+                if (r.stok_baru > r.stok_sistem) {
+                    const alok = await alokasiPreOrderFifo(client, v, r.stok_baru, req.user.username);
+                    terpenuhi.push(...alok.fulfilled);
+                    r.stok_final = alok.stockFinal;
+                }
+                diubah.push(r);
+            }
+            const ringkas = {
+                varian: rows.length, diubah: diubah.length,
+                tambah_pcs: diubah.reduce((s, r) => s + Math.max(0, r.stok_baru - r.stok_sistem), 0),
+                kurang_pcs: diubah.reduce((s, r) => s + Math.max(0, r.stok_sistem - r.stok_baru), 0),
+                fulfilled_pos: [...new Set(terpenuhi)],
+            };
+            await q(`UPDATE stock_opnames SET status = 'applied', closed_by = $2, closed_at = NOW(), result = $3 WHERE id = $1`,
+                [o.id, req.user.username, JSON.stringify({ ...ringkas, rows })]);
+            return ringkas;
+        });
+        invalidateCache('inventory');
+        let msg = `Opname diterapkan: ${hasil.diubah} varian dikoreksi (+${hasil.tambah_pcs} / -${hasil.kurang_pcs} pcs)`;
+        if (hasil.fulfilled_pos.length) msg += ` · ${hasil.fulfilled_pos.length} Pre-Order terpenuhi: ${hasil.fulfilled_pos.join(', ')}`;
+        res.json({ message: msg, ...hasil });
+    } catch (err) { res.status(err.status || 500).json({ error: err.message }); }
+});
+
+// POST /api/stock-opname/:id/cancel — buang opname tanpa mengubah stok.
+app.post('/api/stock-opname/:id/cancel', requireMenu('inventory','edit'), async (req, res) => {
+    try {
+        const o = await ambilOpname(req.params.id);
+        if (!o) return res.status(404).json({ error: 'Opname tidak ditemukan' });
+        if (o.status !== 'open') return res.status(400).json({ error: 'Opname ini sudah ditutup.' });
+        await dbRun(`UPDATE stock_opnames SET status = 'cancelled', closed_by = $2, closed_at = NOW() WHERE id = $1`,
+            [o.id, req.user.username]);
+        res.json({ message: 'Opname dibatalkan, stok tidak berubah.' });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
