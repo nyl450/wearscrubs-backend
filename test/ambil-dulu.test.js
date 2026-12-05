@@ -231,6 +231,38 @@ async function run() {
     e = await req('PUT', `/api/orders/${idF}/edit`, { customer_phone: '', order_source: 'whatsapp' }, ADMIN);
     check('pindah ke sumber WhatsApp tanpa nomor: ditolak 400', e.status === 400, { status: e.status, body: e.body });
 
+    group('G. Edit item pesanan "diambil dulu" (kasus WS-WA-20261026-5188, 5 Des)');
+    // Stok varian habis setelah diserahkan. Mengganti HARGA saja dulu menandai
+    // baris jadi Pre-Order (stok 0 < qty), dan PO lunas akan dipenuhi lagi dari
+    // stok berikutnya = barang terpotong dua kali.
+    // pg-mem menyimpan CHECK movement_type versi lama (tanpa order_edit_adjust);
+    // di Postgres produksi CHECK-nya sudah diperbarui. Lepas di sini saja.
+    for (let i = 0; i < 6; i++) { try { none(`ALTER TABLE stock_movements DROP CONSTRAINT stock_movements_constraint_${i}`); } catch (e) {} }
+    none(`UPDATE inventory SET stock = 2 WHERE product_id=1 AND size='M'`);
+    none(`INSERT INTO inventory (product_id, size, color, variant_type, stock, stock_reject) VALUES (1, 'L', 'black', 'pendek', 3, 0)`);
+    r = await req('POST', '/api/orders', pesanan({ picked_up: true }));
+    const idG = terakhir();
+    const itG = () => one(`SELECT id, price, is_po, size, quantity FROM order_items WHERE order_id = ${idG}`);
+    check('diserahkan: stok M 2 -> 0', stok() === 0, stok());
+    r = await req('PUT', `/api/orders/${idG}/items/${itG().id}`, { custom_price: 250000 }, ADMIN);
+    check('ganti harga diterima', r.status === 200, r.body);
+    check('harga jadi 250.000', Number(itG().price) === 250000, itG());
+    check('TIDAK ditandai Pre-Order walau stok sekarang 0', itG().is_po === false, itG());
+    check('tidak ada tahanan stok baru', tahanan(idG).length === 0, tahanan(idG));
+    check('stok tetap 0 (tidak dipotong/dikembalikan)', stok() === 0, stok());
+    r = await req('PUT', `/api/orders/${idG}/items/${itG().id}`, { quantity: 1 }, ADMIN);
+    check('ganti jumlah ditolak 400', r.status === 400, r.body);
+    r = await req('DELETE', `/api/orders/${idG}/items/${itG().id}`, null, ADMIN);
+    check('hapus item ditolak 400', r.status === 400, r.body);
+    r = await req('POST', `/api/orders/${idG}/items`, { ...V, quantity: 1 }, ADMIN);
+    check('tambah item ditolak 400 (tak akan terpotong stok)', r.status === 400, r.body);
+    r = await req('PUT', `/api/orders/${idG}/items/${itG().id}/size`, { to_size: 'L' }, ADMIN);
+    const stokL = () => Number(one(`SELECT stock FROM inventory WHERE product_id=1 AND size='L'`).stock);
+    check('tukar size memindahkan stok: M 0 -> 2, L 3 -> 1', r.status === 200 && stok() === 2 && stokL() === 1, { r: r.body, m: stok(), l: stokL() });
+    bebaskanBukti(idG);
+    r = await req('PUT', `/api/orders/${idG}/confirm-payment`, {}, ADMIN);
+    check('dibayar: stok TIDAK dipotong lagi (M 2, L 1)', r.status === 200 && stok() === 2 && stokL() === 1, { r: r.body, m: stok(), l: stokL() });
+
     await new Promise(w => setTimeout(w, 250));
     finish();
 }

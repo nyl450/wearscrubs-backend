@@ -8917,7 +8917,11 @@ app.put('/api/orders/:id/items/:itemId/size', requireMenu('orders','edit'), uplo
         if (!toSize) return res.status(400).json({ error: 'Size baru wajib diisi' });
         if (toSize === String(item.size).trim()) return res.status(400).json({ error: 'Size baru sama dengan size sekarang' });
 
-        const isPaid = order.payment_status === 'paid';
+        // Barang diambil dulu: stoknya sudah dipotong saat diserahkan walau belum
+        // dibayar, jadi tukar size di sini juga harus memindahkan stok, sama
+        // seperti pesanan lunas. Tanpa ini stok size lama tidak kembali dan size
+        // baru tidak terpotong.
+        const isPaid = order.payment_status === 'paid' || !!order.picked_up_at;
         await withTransaction(async (client) => {
             if (isPaid) {
                 // Deduct new size first (with availability check), then restore old size.
@@ -9175,6 +9179,16 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
             && toVariant === String(item.variant_type || 'null').trim()
             && toSize === String(item.size || '').trim()
             && toQty === oldQty;
+        // Barang diambil dulu (orders.picked_up_at): stoknya SUDAH dipotong saat
+        // diserahkan, walau pesanan belum dibayar. Asumsi di bawah ("belum bayar =
+        // stok belum dipotong") tidak berlaku. Kasus WS-WA-20261026-5188 (5 Des):
+        // ganti harga saja → stok varian tinggal 0 → baris keliru ditandai PO, dan
+        // PO lunas akan dipenuhi lagi dari stok berikutnya (barang terpotong dua kali).
+        // Harga / Free boleh diubah; barang & jumlahnya tidak, karena barangnya
+        // sudah di tangan pembeli.
+        const sudahDiserahkan = !!order.picked_up_at;
+        if (sudahDiserahkan && !variantSama)
+            return res.status(400).json({ error: 'Barang pesanan ini sudah diserahkan ke pembeli (stok sudah dipotong). Yang bisa diubah hanya harga atau Free. Untuk ganti barang/jumlah, batalkan lalu buat ulang pesanannya.' });
 
         // Bordir cuma bisa di kategori BORDIR_CATS (aturan yang sama dipakai Kasir).
         // Kalau baris ini punya bordir lalu dipindah ke celana/aksesoris, harga
@@ -9226,7 +9240,9 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
         // Varian baru stoknya kurang → baris jadi PO; kalau cukup, PO dilepas. Tanpa ini,
         // confirm-payment nanti bisa gagal 409 "stok tidak cukup".
         const stockNow = parseInt(invRow.stock) || 0;
-        const newIsPO = stockNow < toQty;
+        // Sudah diserahkan: status PO-nya dipertahankan apa adanya (stok sudah
+        // dipotong untuk baris ini; stok sekarang bukan lagi ukurannya).
+        const newIsPO = sudahDiserahkan ? !!item.is_po : stockNow < toQty;
 
         // ── Label bordir ikut ganti ───────────────────────────────────────────────
         // `item_label` (format "Produk (warna, size)") adalah satu-satunya jembatan antara
@@ -9343,11 +9359,15 @@ app.put('/api/orders/:id/items/:itemId', requireMenu('orders','edit'), upload.no
             // tahanan disusun ulang, supaya bagian yang stoknya ada ikut terkunci.
             // Tanpa ini, mengganti produk dari detail pesanan menandai seluruh
             // baris jadi Pre-Order dan konfirmasi bayar tidak memotong apa pun.
-            await pecahPoSebagianTersimpan(client, order.id);
-            await lepasTahanan(client, order.id, 'item diubah');
-            const isiBaru = await client.query('SELECT * FROM order_items WHERE order_id = $1', [order.id]);
-            await pasangTahanan(client, order.id, isiBaru.rows, order.order_source,
-                expLama.rows[0] && expLama.rows[0].exp ? new Date(expLama.rows[0].exp) : null);
+            // Barang sudah diserahkan: tidak ada tahanan (stok sudah dipotong);
+            // memasangnya akan mengunci stok untuk barang yang sudah tidak di rak.
+            if (!sudahDiserahkan) {
+                await pecahPoSebagianTersimpan(client, order.id);
+                await lepasTahanan(client, order.id, 'item diubah');
+                const isiBaru = await client.query('SELECT * FROM order_items WHERE order_id = $1', [order.id]);
+                await pasangTahanan(client, order.id, isiBaru.rows, order.order_source,
+                    expLama.rows[0] && expLama.rows[0].exp ? new Date(expLama.rows[0].exp) : null);
+            }
         });
 
         res.json({
@@ -9394,6 +9414,11 @@ app.delete('/api/orders/:id/items/:itemId', requireMenu('orders', 'edit'), async
             return res.status(400).json({ error: 'Pesanan sudah dibayar. Mengurangi barang sesudah bayar = refund, pakai menu Refund.' });
         if (order.order_source === 'test_size')
             return res.status(400).json({ error: 'Temporary Order punya alur sendiri (stok sudah keluar saat barang dikirim), item tidak bisa dihapus di sini.' });
+        // Barang diambil dulu: barangnya sudah di tangan pembeli dan stoknya sudah
+        // dipotong. Menghapus barisnya akan menghilangkan tagihan untuk barang yang
+        // sudah keluar tanpa mengembalikan stoknya.
+        if (order.picked_up_at)
+            return res.status(400).json({ error: 'Barang pesanan ini sudah diserahkan ke pembeli (stok sudah dipotong), item tidak bisa dihapus. Kalau barangnya dikembalikan, batalkan pesanan supaya stoknya kembali.' });
 
         const item = await dbGet(
             `SELECT oi.*, COALESCE(p.name, oi.custom_product_name) AS product_name
@@ -9509,6 +9534,11 @@ app.post('/api/orders/:id/items', requireMenu('orders', 'edit'), async (req, res
             return res.status(400).json({ error: 'Pesanan sudah dibayar — menambah barang berarti memotong stok dan menagih selisih. Buat pesanan baru untuk tambahannya.' });
         if (order.order_source === 'test_size')
             return res.status(400).json({ error: 'Temporary Order punya alur sendiri — item tidak bisa ditambah di sini.' });
+        // Barang diambil dulu: konfirmasi bayar pesanan ini SENGAJA tidak memotong
+        // stok (sudah dipotong saat diserahkan), jadi barang tambahan tidak akan
+        // pernah terpotong dari stok.
+        if (order.picked_up_at)
+            return res.status(400).json({ error: 'Pesanan ini "barang diambil dulu" (stok sudah dipotong saat diserahkan). Barang tambahan tidak akan terpotong dari stok kalau ditambah di sini. Buat pesanan baru untuk tambahannya.' });
 
         const toProductId = parseInt(req.body.product_id, 10);
         const toColor   = String(req.body.color || '').trim();
