@@ -3375,6 +3375,54 @@ const ALL_GOWN_COLORS = [
     // produk admin — alias ini ditandai isAlias supaya tidak muncul 2x di picker.
     { id: 'old-pink',   label: 'Pink',       hex: '#d6b6bb', isAlias: true },
 ];
+// Warna solid umum (10 Des 2026): baris kedua di pemilih warna SEMUA kategori,
+// supaya warna baru tinggal dicentang tanpa menunggu kode. id yang sudah dipakai
+// palet aksesoris (merah/kuning/biru/hijau/coklat/gold) sengaja dipakai ulang,
+// jangan dibuat id kembar. Tiap id baru WAJIB juga ada di catalog.js COLOR_META
+// dan server.js COLOR_HEX + COLOR_LABEL. 'ungu' = ungu tua sungguhan, beda dari
+// 'purple' scrub yang sebenarnya periwinkle.
+const ALL_SOLID_COLORS = [
+    { id: 'ungu',        label: 'Ungu',        hex: '#7e22ce' },
+    { id: 'lavender',    label: 'Lavender',    hex: '#b9a5e0' },
+    { id: 'fuchsia',     label: 'Fuchsia',     hex: '#c026d3' },
+    { id: 'merah',       label: 'Merah',       hex: '#dc2626' },
+    { id: 'burgundy',    label: 'Burgundy',    hex: '#7a1f35' },
+    { id: 'oranye',      label: 'Oranye',      hex: '#ea580c' },
+    { id: 'peach',       label: 'Peach',       hex: '#f6b38e' },
+    { id: 'kuning',      label: 'Kuning',      hex: '#eab308' },
+    { id: 'mustard',     label: 'Mustard',     hex: '#c9971c' },
+    { id: 'krem',        label: 'Krem',        hex: '#efe4cc' },
+    { id: 'khaki',       label: 'Khaki',       hex: '#b8a77a' },
+    { id: 'coklat',      label: 'Coklat',      hex: '#78350f' },
+    { id: 'mocca',       label: 'Mocca',       hex: '#8a6a50' },
+    { id: 'hijau',       label: 'Hijau',       hex: '#16a34a' },
+    { id: 'hijau-army',  label: 'Hijau Army',  hex: '#4b5a2a' },
+    { id: 'sage',        label: 'Sage',        hex: '#9aab89' },
+    { id: 'emerald',     label: 'Emerald',     hex: '#047857' },
+    { id: 'biru',        label: 'Biru',        hex: '#2563eb' },
+    { id: 'biru-langit', label: 'Biru Langit', hex: '#7cc4f0' },
+    { id: 'abu-tua',     label: 'Abu Tua',     hex: '#3f3f46' },
+    { id: 'silver',      label: 'Silver',      hex: '#c0c4c8' },
+    { id: 'gold',        label: 'Gold',        hex: '#c9a227' },
+];
+// Satu swatch + nama di bawahnya (dulu hanya tooltip, susah dicari di iPad).
+function colorSwatchHtml(c, selected, onclick) {
+    return `<div class="flex flex-col items-center gap-1 w-14">
+        <button type="button" onclick="${onclick}(this)" data-color="${c.id}" title="${c.label}" data-label="${c.label}"
+            class="color-toggle ${selected.includes(c.id)?'selected ring-2 ring-white ring-offset-2 ring-offset-darkcard scale-110':''}
+            w-10 h-10 rounded-full border-2 border-white/10 transition-all hover:scale-110"
+            style="background:${c.hex}"></button>
+        <span class="text-[9px] leading-tight text-white/50 text-center">${c.label}</span>
+    </div>`;
+}
+// Baris "Warna solid lain": buang yang id-nya sudah ada di palet utama kategori itu.
+function solidExtrasHtml(mainPalette, selected, onclick) {
+    const ada = new Set(mainPalette.map(c => c.id));
+    const extra = ALL_SOLID_COLORS.filter(c => !ada.has(c.id));
+    if (!extra.length) return '';
+    return `<div class="basis-full text-[10px] font-bold text-white/40 uppercase tracking-wider pt-2 mt-1 border-t border-white/8">Warna solid lain</div>`
+        + extra.map(c => colorSwatchHtml(c, selected, onclick)).join('');
+}
 const ALL_MOTIFS = [
     { id: 'sea-world',         label: 'Sea World' },
     { id: 'balloon',           label: 'Balloon' },
@@ -5117,23 +5165,18 @@ function buildColorBtns(selected) {
     // — supaya picker tidak tampilkan 2 swatch identik utk warna yg sama.
     const cat = document.getElementById('pf-category')?.value || 'tops';
     const palette = cat === 'aksesoris' ? ALL_ACCESSORY_COLORS : ALL_COLORS;
-    document.getElementById('color-btns').innerHTML = palette.filter(c => !c.isAlias).map(c =>
-        `<button type="button" onclick="toggleColor(this)" data-color="${c.id}" title="${c.label}"
-            class="color-toggle ${selected.includes(c.id)?'selected ring-2 ring-white ring-offset-2 ring-offset-darkcard scale-110':''}
-            w-10 h-10 rounded-full border-2 border-transparent transition-all hover:scale-110"
-            style="background:${c.hex}"></button>`
-    ).join('');
+    const utama = palette.filter(c => !c.isAlias);
+    document.getElementById('color-btns').innerHTML =
+        utama.map(c => colorSwatchHtml(c, selected, 'toggleColor')).join('')
+        + solidExtrasHtml(utama, selected, 'toggleColor');
 }
 
 function buildGownColorBtns(selected) {
     const el = document.getElementById('gown-color-btns');
     if (!el) return;
-    el.innerHTML = ALL_GOWN_COLORS.map(c =>
-        `<button type="button" onclick="toggleColorInEl(this)" data-color="${c.id}" title="${c.label}"
-            class="color-toggle ${selected.includes(c.id)?'selected ring-2 ring-white ring-offset-2 ring-offset-darkcard scale-110':''}
-            w-10 h-10 rounded-full border-2 border-transparent transition-all hover:scale-110"
-            style="background:${c.hex}" data-label="${c.label}"></button>`
-    ).join('');
+    const utama = ALL_GOWN_COLORS.filter(c => !c.isAlias);
+    el.innerHTML = utama.map(c => colorSwatchHtml(c, selected, 'toggleColorInEl')).join('')
+        + solidExtrasHtml(utama, selected, 'toggleColorInEl');
 }
 
 function buildGownMotifBtns(selected) {
@@ -5203,7 +5246,7 @@ function generatePhotoSlots(colors, types) {
                 <div class="flex items-center gap-2.5 pb-3 border-b border-white/8">
                     <span class="w-3.5 h-3.5 rounded-full border border-white/20 shrink-0" style="background:${cm.hex}"></span>
                     <span class="text-xs font-bold uppercase tracking-widest text-white/80">${label}</span>
-                    <span class="ml-auto text-[10px] text-white/30">Min. 3 foto</span>
+                    <span class="ml-auto text-[10px] text-white/30">Min. 1 foto, maks. 3</span>
                 </div>
                 <div class="grid grid-cols-3 gap-3">
                     ${Array.from({length: NUM_PHOTOS}, (_, i) => {
@@ -5905,6 +5948,7 @@ function resolveColor(colorId) {
     return ALL_COLORS.find(x => x.id === colorId)
         || ALL_GOWN_COLORS.find(x => x.id === colorId)
         || ALL_ACCESSORY_COLORS.find(x => x.id === colorId)
+        || ALL_SOLID_COLORS.find(x => x.id === colorId)
         || ALL_MOTIFS.find(x => x.id === colorId)
         || { label: colorId, hex: '#888' };
 }

@@ -213,7 +213,7 @@ function renderCart() {
     itemsEl.innerHTML = cart.map((item, idx) => {
         subtotal += item.price * item.quantity;
         const photoUrl = item.photo ? (item.photo.startsWith('/uploads/') ? WS_API + item.photo : item.photo) : '';
-        const hex = COLOR_HEX[item.color] || '#ccc';
+        const hex = COLOR_HEX[item.color] || (typeof COLOR_META !== 'undefined' && COLOR_META[item.color] ? COLOR_META[item.color].hex : '#ccc');
         return `
         <div class="flex gap-4 p-4 bg-white dark:bg-darkcard rounded-2xl border border-gray-100 dark:border-white/5 shadow-sm">
             <div class="w-20 h-24 rounded-xl overflow-hidden bg-gray-100 dark:bg-darkbg shrink-0">

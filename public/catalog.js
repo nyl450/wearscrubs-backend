@@ -68,6 +68,23 @@ const COLOR_META = {
     'hijau':        { label: 'Hijau',        hex: '#16a34a' },
     'coklat':       { label: 'Coklat',       hex: '#78350f' },
     'gold':         { label: 'Gold',         hex: '#c9a227' },
+    // Warna solid umum (dashboard ALL_SOLID_COLORS, 10 Des 2026)
+    'ungu':         { label: 'Ungu', hex: '#7e22ce' },
+    'lavender':     { label: 'Lavender', hex: '#b9a5e0' },
+    'fuchsia':      { label: 'Fuchsia', hex: '#c026d3' },
+    'burgundy':     { label: 'Burgundy', hex: '#7a1f35' },
+    'oranye':       { label: 'Oranye', hex: '#ea580c' },
+    'peach':        { label: 'Peach', hex: '#f6b38e' },
+    'mustard':      { label: 'Mustard', hex: '#c9971c' },
+    'krem':         { label: 'Krem', hex: '#efe4cc' },
+    'khaki':        { label: 'Khaki', hex: '#b8a77a' },
+    'mocca':        { label: 'Mocca', hex: '#8a6a50' },
+    'hijau-army':   { label: 'Hijau Army', hex: '#4b5a2a' },
+    'sage':         { label: 'Sage', hex: '#9aab89' },
+    'emerald':      { label: 'Emerald', hex: '#047857' },
+    'biru-langit':  { label: 'Biru Langit', hex: '#7cc4f0' },
+    'abu-tua':      { label: 'Abu Tua', hex: '#3f3f46' },
+    'silver':       { label: 'Silver', hex: '#c0c4c8' },
     // Scrub colors
     'black':        { label: 'Black',        hex: '#000000' },
     'beige':        { label: 'Beige',        hex: '#d7c5a9' },
@@ -429,7 +446,7 @@ const Catalog = {
             // New grouped format: each variant has color + photos[]
             const v = variants.find(v => v.color === color);
             if (v) {
-                const url = v.photos && v.photos.length > 0 ? v.photos[0] : v.photo_url;
+                const url = (v.photos || []).find(Boolean) || v.photo_url;
                 if (url) {
                     const resolved = url.startsWith('/') ? WS_API + url : url;
                     const imgEl = document.getElementById(`pc-img1-${pid}`);

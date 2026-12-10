@@ -787,9 +787,13 @@
         const variant = currentProduct.variants.find(
             v => v.color === selectedColor && v.variant_type === selectedType
         );
+        // Foto per varian 1 sampai 3 (10 Des 2026: minimal 1 cukup). Slot kosong
+        // datang sebagai null / lubang di array, jadi dibuang supaya galeri tidak
+        // menampilkan kotak kosong.
+        const isiFoto = variant ? (variant.photos || []).filter(Boolean) : [];
         const photos = variant
-            ? (variant.photos && variant.photos.length > 0
-                ? variant.photos
+            ? (isiFoto.length > 0
+                ? isiFoto
                 : (variant.photo_url ? [variant.photo_url] : []))
             : [];
         setGallery(photos);

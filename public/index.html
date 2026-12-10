@@ -381,8 +381,8 @@
                             // Show up to 5 color swatches
                             const maxColors = 5;
                             const swatches = colors.slice(0, maxColors).map(c => {
-                                const hex = COLOR_HEX_POP[c] || '#ccc';
-                                const label = COLOR_LABEL[c] || c;
+                                const hex = COLOR_HEX_POP[c] || (p.color_hex_map && p.color_hex_map[c]) || '#ccc';
+                                const label = COLOR_LABEL[c] || (p.color_label_map && p.color_label_map[c]) || c;
                                 return `<span title="${label}" class="w-3.5 h-3.5 rounded-full border border-black/10 shrink-0 inline-block" style="background:${hex}"></span>`;
                             }).join('');
                             const extraColors = colors.length > maxColors ? `<span class="text-[9px] text-gray-400 dark:text-white/30 font-bold">+${colors.length - maxColors}</span>` : '';
