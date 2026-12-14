@@ -15372,6 +15372,9 @@ async function openInvoiceModal(orderId, extraPhotos = [], bordirRefPhoto = null
                 <button onclick="printInvoice()" class="invoice-btn invoice-btn-print" style="background:#3b82f6;color:white;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
                     <span>🖨️</span><span class="invoice-btn-label">Print / Save PDF</span>
                 </button>
+                <button onclick="shareInvoicePDF('${order.order_code}')" class="invoice-btn invoice-btn-share" id="inv-share-btn" style="display:none;background:#25D366;color:white;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;align-items:center;gap:6px;">
+                    <span>📤</span><span class="invoice-btn-label">Kirim WA</span>
+                </button>
                 <button onclick="downloadInvoicePDF('${order.order_code}')" class="invoice-btn invoice-btn-dl" style="background:#059669;color:white;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px;" id="inv-dl-btn">
                     <span>⬇️</span><span class="invoice-btn-label">Download PDF</span>
                 </button>
@@ -15388,6 +15391,9 @@ async function openInvoiceModal(orderId, extraPhotos = [], bordirRefPhoto = null
                 .invoice-modal-actions { justify-content: space-between !important; gap: 6px !important; }
                 .invoice-btn { padding: 8px 10px !important; flex: 1; justify-content: center; }
                 .invoice-btn-label { display: none !important; }
+                /* Tombol kirim = aksi utama di HP: labelnya tetap tampil & lebih lebar. */
+                .invoice-btn-share { flex: 2 !important; }
+                .invoice-btn-share .invoice-btn-label { display: inline !important; }
             }
             @media (min-width: 641px) and (max-width: 900px) {
                 .invoice-btn-print .invoice-btn-label::after { content: "PDF"; }
@@ -15400,9 +15406,67 @@ async function openInvoiceModal(orderId, extraPhotos = [], bordirRefPhoto = null
                 ${invoiceHTML}
             </div>
         </div>`;
+    // Isi invoice bisa berubah (edit pesanan, foto tambahan), jadi PDF lama dibuang
+    // setiap modal dibuka ulang, termasuk untuk order yang sama.
+    _invShareCache = null;
+    _invShowShareBtn();
 }
 
 function printInvoice() { window.print(); }
+
+// ── KIRIM INVOICE PDF KE WHATSAPP (HP) ──────────────────────────────────────
+// Web Share API: buka menu share HP dengan file PDF terlampir, lalu admin pilih
+// WhatsApp + kontak. (wa.me TIDAK bisa melampirkan file, jadi ini satu-satunya
+// cara mengirim PDF-nya langsung, bukan sekadar teks.)
+// Jebakan Safari iOS: share() hanya boleh dipanggil sesaat setelah tombol
+// ditekan. Membuat PDF butuh beberapa detik, jadi izinnya bisa kedaluwarsa
+// (NotAllowedError). Maka PDF disimpan di _invShareCache; kalau ditolak, tombol
+// berubah jadi "Ketuk untuk kirim" dan ketukan kedua membagikan file yang sudah
+// jadi, seketika.
+let _invShareCache = null; // { code, file }
+
+function _invCanShareFiles() {
+    try {
+        if (!navigator.canShare || !/iPhone|iPad|Android/i.test(navigator.userAgent)) return false;
+        const probe = new File([new Blob(['%PDF-1.4'], { type: 'application/pdf' })], 'x.pdf', { type: 'application/pdf' });
+        return navigator.canShare({ files: [probe] });
+    } catch (e) { return false; }
+}
+
+function _invShowShareBtn() {
+    const btn = document.getElementById('inv-share-btn');
+    if (btn && _invCanShareFiles()) btn.style.display = 'inline-flex';
+}
+
+async function shareInvoicePDF(orderCode) {
+    const btn = document.getElementById('inv-share-btn');
+    const setBtn = (icon, label, busy) => {
+        if (!btn) return;
+        btn.innerHTML = `<span>${icon}</span><span class="invoice-btn-label">${label}</span>`;
+        btn.disabled = !!busy;
+    };
+    const filename = `Invoice-Wearscrubs-${orderCode}.pdf`;
+    try {
+        if (!_invShareCache || _invShareCache.code !== orderCode) {
+            const el = document.getElementById('invoice-print-area');
+            if (!el || typeof html2pdf === 'undefined') { alert('PDF tidak bisa dibuat di perangkat ini. Gunakan tombol Print.'); return; }
+            setBtn('⏳', 'Menyiapkan...', true);
+            const blob = await _pdfBlobFromElement(el, filename, INVOICE_PDF_AVOID);
+            _invShareCache = { code: orderCode, file: new File([blob], filename, { type: 'application/pdf' }) };
+        }
+        // SENGAJA tanpa field `text` (bikin URL blob bocor di share sheet iOS).
+        await navigator.share({ files: [_invShareCache.file], title: `Invoice ${orderCode}` });
+        setBtn('📤', 'Kirim WA');
+    } catch (e) {
+        if (e && e.name === 'AbortError') { setBtn('📤', 'Kirim WA'); return; }   // dibatalkan admin
+        if (e && e.name === 'NotAllowedError' && _invShareCache) {
+            setBtn('👉', 'Ketuk untuk kirim');   // PDF sudah jadi, butuh ketukan baru
+            return;
+        }
+        setBtn('📤', 'Kirim WA');
+        alert('Gagal membagikan PDF. Gunakan tombol Download lalu kirim manual dari WhatsApp.');
+    }
+}
 
 // ── MESIN PDF BERSAMA ────────────────────────────────────────────────────────
 // Dipakai invoice customer DAN tagihan partner. Setelan html2canvas/pagebreak di
