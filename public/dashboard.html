@@ -15427,7 +15427,7 @@ let _invShareCache = null; // { code, file }
 
 function _invCanShareFiles() {
     try {
-        if (!navigator.canShare || !/iPhone|iPad|Android/i.test(navigator.userAgent)) return false;
+        if (!navigator.canShare || !_isTouchDevice()) return false;
         const probe = new File([new Blob(['%PDF-1.4'], { type: 'application/pdf' })], 'x.pdf', { type: 'application/pdf' });
         return navigator.canShare({ files: [probe] });
     } catch (e) { return false; }
@@ -15491,6 +15491,14 @@ async function _pdfBlobFromElement(el, filename, avoid) {
     clone.style.borderRadius = '0';
     holder.appendChild(clone);
     document.body.appendChild(holder);
+    // Tinggi penuh dokumen, bukan tinggi layar. html2canvas merender di bingkai
+    // setinggi windowHeight (default = tinggi layar); di Safari/WebKit HP isi yang
+    // melewati bingkai itu TERPOTONG (bagian bawah invoice hilang, laporan 14 Des).
+    const fullH = Math.ceil(clone.scrollHeight) + 2;
+    // Safari membatasi luas kanvas ±16,7 juta piksel; lewat dari itu kanvas jadi
+    // kosong/terpotong. Invoice panjang (banyak foto bordir) turunkan skala, bukan
+    // kehilangan halaman.
+    const scale = Math.max(1, Math.min(2, Math.sqrt(16000000 / (794 * fullH))));
     try {
         return await html2pdf().set({
             // [atas, kiri, bawah, kanan] mm. Atas 0 supaya header gelap tetap
@@ -15499,8 +15507,9 @@ async function _pdfBlobFromElement(el, filename, avoid) {
             filename,
             image: { type: 'jpeg', quality: 0.98 },
             html2canvas: {
-                scale: 2, useCORS: true, logging: false,
+                scale, useCORS: true, logging: false,
                 width: 794, windowWidth: 794,
+                height: fullH, windowHeight: fullH,
                 x: 0, y: 0, scrollX: 0, scrollY: 0
             },
             // Tanpa ini html2pdf mengiris kanvas di ketinggian tetap → section kebelah
@@ -15515,11 +15524,17 @@ async function _pdfBlobFromElement(el, filename, avoid) {
     }
 }
 
-// Serahkan blob ke user: share sheet di HP, download biasa di desktop.
+// HP & tablet. iPadOS 13+ mengaku "Macintosh" di userAgent, jadi dikenali dari
+// layar sentuh (Mac asli maxTouchPoints = 0).
+function _isTouchDevice() {
+    const ua = navigator.userAgent;
+    return /iPhone|iPad|iPod|Android/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+}
+
+// Serahkan blob ke user: share sheet di HP/tablet, download biasa di desktop.
 async function _deliverPdf(pdfBlob, filename, shareTitle) {
     const file = new File([pdfBlob], filename, { type: 'application/pdf' });
-    const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
-    if (isMobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+    if (_isTouchDevice() && navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
             // SENGAJA tanpa field `text` — itu yang bikin URL blob bocor di share
             // sheet iOS.
