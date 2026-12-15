@@ -26,6 +26,25 @@
   .spin { animation: spin 600ms linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
   .flash-ok { animation: flashok 700ms ease; } @keyframes flashok { 0% { background: rgba(45,212,191,0.25); } 100% { background: transparent; } }
   #toast { transition: opacity 200ms, transform 200ms; }
+  /* Kwitansi thermal 80mm (Iware TP-801). Area cetak efektif ±72mm. Di layar
+     disembunyikan; saat print hanya #struk yang tampil. */
+  #struk { display: none; }
+  @media print {
+    @page { margin: 0; }
+    html, body { background: #fff !important; min-height: 0 !important; }
+    body > *:not(#struk) { display: none !important; }
+    #struk { display: block !important; width: 72mm; margin: 0 auto; padding: 3mm 1mm 8mm; color: #000; font-size: 11.5px; line-height: 1.35; }
+    #struk * { color: #000 !important; }
+    #struk .k-logo { display: block; width: 44mm; margin: 0 auto 1mm; }
+    #struk .k-c { text-align: center; }
+    #struk .k-sm { font-size: 10px; }
+    #struk .k-hr { border: 0; border-top: 1px dashed #000; margin: 2mm 0; }
+    #struk .k-row { display: flex; justify-content: space-between; gap: 2mm; }
+    #struk .k-row > span:last-child { text-align: right; white-space: nowrap; }
+    #struk .k-b { font-weight: 700; }
+    #struk .k-total { font-size: 14px; font-weight: 800; }
+    #struk .k-item { margin-bottom: 1.5mm; }
+  }
 </style>
 </head>
 <body class="min-h-[100dvh]">
@@ -185,6 +204,8 @@
     <p class="text-lg font-extrabold">Lunas</p>
     <div id="s-detail" class="text-sm text-white/60 space-y-0.5"></div>
     <p id="s-status" class="text-[12px] text-amber-200/80"></p>
+    <button id="btn-cetak" onclick="cetakKwitansi()" class="btn w-full py-3 bg-white text-black hover:bg-white/90 text-sm"><i class="fa-solid fa-print mr-1.5"></i>Cetak Kwitansi</button>
+    <label class="flex items-center justify-center gap-2 text-[12px] text-white/45"><input id="s-auto" type="checkbox" class="w-4 h-4 accent-teal-500" onchange="setAutoCetak(this.checked)"> Cetak otomatis setiap transaksi lunas</label>
     <a id="s-wa" target="_blank" rel="noopener" class="hidden btn block w-full py-3 bg-white/6 hover:bg-white/10 border border-white/10 text-sm"><i class="fa-brands fa-whatsapp mr-1.5"></i>Kirim ringkasan ke WA pembeli</a>
     <button id="btn-berikut" onclick="pembeliBerikut()" class="btn w-full py-4 bg-teal-500 hover:bg-teal-400 text-black">Pembeli berikutnya</button>
   </div>
@@ -245,6 +266,9 @@
     </div>
   </div>
 </div>
+
+<!-- Isi kwitansi 80mm, hanya tampil saat print (lihat @media print). -->
+<div id="struk"></div>
 
 <div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-24 lg:bottom-6 z-[60] px-4 py-3 rounded-xl text-sm font-medium opacity-0 pointer-events-none max-w-[90vw]"></div>
 
@@ -806,12 +830,83 @@ function tampilSukses(nextStatus) {
         wa.href = 'https://wa.me/' + no + '?text=' + encodeURIComponent(teks);
         wa.classList.remove('hidden');
     } else wa.classList.add('hidden');
+    S.order.terima = S.metode === 'Cash' ? parseInt($('b-terima').value, 10) || null : null;
+    S.order.next_status = nextStatus;
+    $('s-auto').checked = autoCetak();
     buka('m-sukses');
     setTimeout(() => $('btn-berikut').focus(), 50);
+    if (autoCetak()) cetakKwitansi();
     // Stok di layar disegarkan untuk produk yang baru terjual.
     const pids = [...new Set(S.cart.map(l => l.product_id))];
     pids.forEach(pid => invProduk(pid, true).catch(() => {}));
 }
+// ═══ KWITANSI 80mm ══════════════════════════════════════════════════════════
+// Dicetak lewat dialog print browser ke printer thermal (driver POS-80). Angka
+// diambil ulang dari server (harga per baris sudah termasuk bordir), bukan dari
+// keranjang di layar. Collab: pembeli melihat harga normal dikurangi diskon
+// pelanggan saja; Consignment urusan Wearscrubs-mitra, tidak dicetak.
+const LS_AUTO = 'ws_pos_auto_cetak';
+const autoCetak = () => localStorage.getItem(LS_AUTO) === '1';
+function setAutoCetak(on) { localStorage.setItem(LS_AUTO, on ? '1' : '0'); }
+const LOGO_STRUK = 'images/logo/logo ws black 250x55.png';
+let _cetakJalan = false;
+async function cetakKwitansi() {
+    if (!S.order || _cetakJalan) return;
+    _cetakJalan = true;
+    const btn = $('btn-cetak');
+    btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner spin"></i> Menyiapkan...';
+    try {
+        const o = await api('/api/orders/' + S.order.id).catch(() => null);
+        $('struk').innerHTML = htmlKwitansi(o || {});
+        // Tunggu logo termuat, kalau tidak bagian atas kwitansi kosong.
+        await Promise.all([...$('struk').querySelectorAll('img')].map(img => img.complete ? null
+            : new Promise(r => { img.onload = img.onerror = r; setTimeout(r, 3000); })));
+        window.print();
+    } finally {
+        _cetakJalan = false;
+        btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-print mr-1.5"></i>Cetak Kwitansi';
+        setTimeout(() => $('btn-berikut').focus(), 50);
+    }
+}
+function htmlKwitansi(o) {
+    const collab = S.sesi.mode === 'collab';
+    const items = Array.isArray(o.items) ? o.items : [];
+    const angka = (n) => Number(n || 0).toLocaleString('id-ID');
+    const subtotal = items.reduce((t, i) => t + (i.is_bonus ? 0 : Number(i.price || 0) * Number(i.quantity || 0)), 0) || S.order.gross || 0;
+    const diskon = collab ? pelangganSaja() : Number(o.discount_amount ?? S.order.discount_amount ?? 0);
+    const total = collab ? Math.max(0, subtotal - diskon) : Number(o.total_amount ?? S.order.total ?? 0);
+    const label = collab ? '' : (o.discount_label || S.order.discount_label || '');
+    const tgl = new Date(o.paid_at || Date.now()).toLocaleString('id-ID', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const row = (a, b, cls = '') => `<div class="k-row ${cls}"><span>${a}</span><span>${b}</span></div>`;
+    const baris = items.map(i => {
+        const vt = i.variant_type && i.variant_type !== 'null' ? ', ' + esc(i.variant_type) : '';
+        const tanda = [i.bordir_nama ? 'Bordir nama' : '', i.bordir_logo ? 'Bordir logo' : '', i.is_po ? 'Pre-Order' : '', i.is_bonus ? 'Bonus' : ''].filter(Boolean).join(' · ');
+        const qty = Number(i.quantity || 0), harga = Number(i.price || 0);
+        return `<div class="k-item"><div class="k-b">${esc(i.product_name || 'Produk')}</div>`
+            + `<div class="k-sm">${esc(i.color || '')}${vt}, ${esc(i.size || '')}${tanda ? ' · ' + tanda : ''}</div>`
+            + row(`${qty} x ${angka(harga)}`, i.is_bonus ? 'GRATIS' : angka(harga * qty)) + '</div>';
+    }).join('');
+    const metode = collab ? 'Dibayar ke ' + esc(S.sesi.partner_name || 'mitra') : esc(o.payment_method || S.metode || '');
+    const terima = S.order.terima;
+    const ket = S.order.next_status === 'bordir' ? 'Bordir diproses dulu. Barang diserahkan setelah selesai dibordir.'
+        : S.order.next_status === 'confirmed' ? 'Ada barang Pre-Order. Diserahkan setelah barang datang.' : '';
+    return `<img class="k-logo" src="${LOGO_STRUK}" alt="Wearscrubs">`
+        + `<div class="k-c k-sm">wearscrubs.id · IG @wearscrubs.id</div><hr class="k-hr">`
+        + (o.receipt_no || S.order.receipt_no ? row('Kwitansi', '<b>' + esc(o.receipt_no || S.order.receipt_no) + '</b>') : '')
+        + row('Pesanan', esc(o.order_code || S.order.order_code))
+        + row('Tanggal', tgl)
+        + row('Pembeli', esc(o.customer_name || $('c-nama').value.trim()))
+        + `<div class="k-sm">${esc(labelSesi(S.sesi))}</div><hr class="k-hr">`
+        + baris + '<hr class="k-hr">'
+        + row('Subtotal', angka(subtotal))
+        + (diskon > 0 ? row('Diskon' + (label ? ' ' + esc(label) : ''), '-' + angka(diskon)) : '')
+        + row('TOTAL', 'Rp ' + angka(total), 'k-total')
+        + row('Bayar', metode)
+        + (terima ? row('Diterima', angka(terima)) + row('Kembali', angka(Math.max(0, terima - total))) : '')
+        + (ket ? `<hr class="k-hr"><div class="k-sm">${ket}</div>` : '')
+        + `<hr class="k-hr"><div class="k-c">Terima kasih sudah belanja<br>di Wearscrubs</div>`;
+}
+
 // Diskon pelanggan (tanpa Consignment) dari label + nominal tersimpan: bagian
 // yang benar-benar mengurangi bayaran pembeli ke mitra.
 function pelangganSaja() {
